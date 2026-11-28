@@ -68,12 +68,25 @@ class AboutDialog(tk.Toplevel):
                                              variable=app.credits_on_startup,
                                              command=app._save_credits_preference,
                                              style='Large.TCheckbutton')
-        self.startup_check.grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,dp(8)))
+        self.startup_check.grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,dp(2)))
+        # Once a day the app asks GitHub for the latest version number; nothing is downloaded.
+        self.update_check = ttk.Checkbutton(footer,text=t('update.check_on_startup'),
+                                            variable=app.check_updates,
+                                            command=app._save_update_preference,
+                                            style='Large.TCheckbutton')
+        self.update_check.grid(row=1,column=0,columnspan=3,sticky='w')
+        update_row = ttk.Frame(footer)
+        update_row.grid(row=2,column=0,columnspan=3,sticky='ew',pady=(dp(2),dp(10)))
+        update_row.columnconfigure(1,weight=1)
+        self.check_now_button = ttk.Button(update_row,text=t('update.check_now'),command=self.check_now,cursor='hand2')
+        self.check_now_button.grid(row=0,column=0,sticky='w')
+        self.update_status = tk.StringVar()
+        ttk.Label(update_row,textvariable=self.update_status,wraplength=dp(460)).grid(row=0,column=1,sticky='w',padx=(dp(10),0))
         links = ttk.Frame(footer)
-        links.grid(row=1,column=0,sticky='w')
+        links.grid(row=3,column=0,sticky='w')
         ttk.Button(links,text=t('about.upstream_project'),command=lambda: webbrowser.open('https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh')).pack(side='left')
         self.continue_button = ttk.Button(footer,text=t('about.continue') if first_time else t('common.close'),command=self.close,style='Accent.TButton')
-        self.continue_button.grid(row=1,column=2,sticky='e',padx=(dp(8),0))
+        self.continue_button.grid(row=3,column=2,sticky='e',padx=(dp(8),0))
         self.apply_theme(app.dark_mode.get())
         left,top,width,height = app._screen_work_area()
         w,h = min(dp(700),width-dp(48)),min(dp(720),height-dp(48))
@@ -92,6 +105,18 @@ class AboutDialog(tk.Toplevel):
         for reader in self.readers:
             reader.configure(bg=field,fg=fg,insertbackground=fg,selectbackground='#2563eb',selectforeground='white')
 
+    def check_now(self):
+        if self.app._start_update_check(manual=True):
+            self.check_now_button.configure(state='disabled')
+            self.update_status.set(t('update.checking'))
+
+    def show_update_result(self, result, current):
+        self.check_now_button.configure(state='normal')
+        self.update_status.set(t('update.button_hint', version=result.latest) if result.status == 'newer' else
+                               t('update.up_to_date', version=current) if result.status == 'current' else
+                               t('update.unsupported') if result.status == 'unsupported' else
+                               t('update.unreachable'))
+
     def close(self):
         self.app.credits_seen.set(True)
         self.app._save_credits_preference()
@@ -104,3 +129,68 @@ def read_document(path: Path):
         return path.read_text(encoding='utf-8-sig')
     except (OSError,UnicodeError):
         return t('about.document_unavailable', name=path.name)
+
+
+class UpdateDialog(tk.Toplevel):
+    """Asks before opening the release page; choice is 'open', 'skip' or None (Later)."""
+
+    def __init__(self, master, latest, current, *, scale):
+        super().__init__(master)
+        self.choice = None
+        dp = scale
+        self.withdraw()  # shown once laid out and centred
+        self.title(t('update.title'))
+        self.resizable(False, False)
+        self.configure(bg=ttk.Style(self).lookup('TFrame', 'background') or None)
+        if master.winfo_viewable():
+            self.transient(master)
+        body = ttk.Frame(self, padding=dp(18))
+        body.grid(sticky='nsew')
+        ttk.Label(body, text=t('update.title'), wraplength=dp(420),
+                  font=('Segoe UI', 11, 'bold')).grid(row=0, column=0, sticky='w')
+        ttk.Label(body, text=t('update.prompt', latest=latest, current=current),
+                  wraplength=dp(420)).grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
+        buttons = ttk.Frame(body)
+        buttons.grid(row=2, column=0, sticky='e', pady=(dp(16), 0))
+        self.later_button = ttk.Button(buttons, text=t('update.later'), command=self.destroy,
+                                       padding=(dp(12), dp(6)), cursor='hand2')
+        self.later_button.grid(row=0, column=0, padx=(0, dp(8)))
+        self.skip_button = ttk.Button(buttons, text=t('update.skip'), command=lambda: self._choose('skip'),
+                                      padding=(dp(12), dp(6)), cursor='hand2')
+        self.skip_button.grid(row=0, column=1, padx=(0, dp(8)))
+        self.open_button = ttk.Button(buttons, text=t('update.open'), command=lambda: self._choose('open'),
+                                      style='Accent.TButton', padding=(dp(12), dp(6)), cursor='hand2',
+                                      default='active')
+        self.open_button.grid(row=0, column=2)
+        self.bind('<Return>', self._on_return)
+        self.bind('<KP_Enter>', self._on_return)
+        self.bind('<Escape>', lambda _event: self.destroy())
+        self.protocol('WM_DELETE_WINDOW', self.destroy)
+        self.update_idletasks()
+        if master.winfo_viewable():
+            x = master.winfo_rootx() + (master.winfo_width() - self.winfo_reqwidth()) // 2
+            y = master.winfo_rooty() + (master.winfo_height() - self.winfo_reqheight()) // 3
+        else:
+            x = (self.winfo_screenwidth() - self.winfo_reqwidth()) // 2
+            y = (self.winfo_screenheight() - self.winfo_reqheight()) // 3
+        self.geometry(f'+{max(x, 0)}+{max(y, 0)}')
+        self.deiconify()
+        self.lift()
+        try:
+            if self.tk.call('tk', 'windowingsystem') == 'x11':
+                self.wait_visibility()  # X11 maps windows asynchronously; a grab needs a viewable window
+            self.grab_set()
+        except tk.TclError:
+            pass
+        self.open_button.focus_set()
+
+    def _choose(self, choice):
+        self.choice = choice
+        self.destroy()
+
+    def _on_return(self, event):
+        """Enter presses the focused button (Open release page has focus at first)."""
+        if isinstance(event.widget, ttk.Button):
+            event.widget.invoke()
+        else:
+            self.open_button.invoke()

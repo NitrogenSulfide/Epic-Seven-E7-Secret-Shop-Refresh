@@ -28,7 +28,10 @@ from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
 from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon
 from e7_links import PROFILE, release_url, bug_report_url
-from e7_about import AboutDialog
+from e7_about import AboutDialog, UpdateDialog
+from e7_update_check import (CheckResult, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
+                             check as check_for_update, disabled_by_environment as update_check_disabled,
+                             load_state as load_update_state, save_state as save_update_state)
 from e7_tracker import CompactTracker, remaining_label
 from e7_report import build_report, anonymize, latest_failure, system_name
 from e7_setup import missing_references, has_builtin_references, RecognitionSetup, verify_setup_engine
@@ -547,6 +550,11 @@ class RefreshGui(tk.Tk):
         self.dark_mode = tk.BooleanVar(value=False)
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
+        # Ask GitHub once a day whether a newer release exists (About dialog checkbox).
+        self.check_updates = tk.BooleanVar(value=True)
+        self.update_state = {}
+        self._update_result = None
+        self._update_busy = False
         self.adb_hint_dismissed = tk.BooleanVar(value=False)
         self.about_window = None
         self._live_stats_seen = False
@@ -970,6 +978,96 @@ class RefreshGui(tk.Tk):
             self.setting_notice.set(t('settings.credits_unsaved'))
             self._append_log(f'Credits preference save failed: {exc}\n')
 
+    def schedule_update_check(self):
+        """At startup: show what the last check found, then ask GitHub in the background (at most daily)."""
+        self.update_state = load_update_state(DATA_DIR)
+        if not self.check_updates.get() or update_check_disabled() or not automatic_check_supported(APP_VERSION):
+            return
+        self._show_update_result(cached_result(APP_VERSION, self.update_state))
+        self.after(STARTUP_DELAY_MS, self._start_update_check)
+
+    def _start_update_check(self, manual=False):
+        """Run one check on a worker thread; the answer comes back through log_queue."""
+        if self._update_busy or getattr(self, '_restart_required', False):
+            return False
+        if not manual and (not self.check_updates.get() or update_check_disabled()):
+            return False
+        self._update_busy = True
+        state = dict(self.update_state)
+
+        def work():
+            try:
+                result, new_state = check_for_update(APP_VERSION, state, force=manual)
+            except Exception:  # a bug in the check must never reach the player
+                result, new_state = CheckResult('unreachable'), state
+            self.log_queue.put((None, 'update', (manual, result, new_state)))
+        threading.Thread(target=work, name='update-check', daemon=True).start()
+        return True
+
+    def _update_check_finished(self, manual, result, state):
+        self._update_busy = False
+        state = dict(state)
+        state.pop('skipped', None)
+        if 'skipped' in self.update_state:  # chosen in this window, possibly while the check ran
+            state['skipped'] = self.update_state['skipped']
+        if manual and result.status == 'newer':
+            state.pop('skipped', None)  # asked on purpose: offer it again
+        self.update_state = state
+        try:
+            save_update_state(DATA_DIR, state)
+        except OSError:
+            pass  # only costs an extra check next start
+        if result.status in ('newer', 'current'):
+            result = cached_result(APP_VERSION, state)
+        if manual or self.check_updates.get():
+            self._show_update_result(result)
+        if manual and self.about_window is not None and self.about_window.winfo_exists():
+            self.about_window.show_update_result(result, APP_VERSION)
+
+    def _show_update_result(self, result):
+        """Show or hide the header button; unreachable keeps what is already shown."""
+        if result is not None and result.status == 'unreachable':
+            return
+        offer = result is not None and result.status == 'newer' and not result.skipped
+        shown = self.update_button.winfo_manager() != ''
+        if offer:
+            if not shown or self._update_result is None or self._update_result.latest != result.latest:
+                self._event(f'A newer version is available: v{result.latest}',
+                            t('update.log_found', version=result.latest))
+            self.update_button.configure(text=t('update.button', version=result.latest))
+            if not shown:
+                self.update_button.pack(side='left', padx=(0, self._dp(8)), before=self.coffee_button)
+        elif shown:
+            self.update_button.pack_forget()
+        self._update_result = result if offer else None
+
+    def _show_update_dialog(self):
+        result = self._update_result
+        if result is None:
+            return
+        dialog = UpdateDialog(self, result.latest, APP_VERSION, scale=self._dp)
+        self.wait_window(dialog)
+        if dialog.choice == 'open':
+            webbrowser.open(result.url)
+        elif dialog.choice == 'skip':
+            self.update_state = dict(self.update_state, skipped=result.latest)
+            try:
+                save_update_state(DATA_DIR, self.update_state)
+            except OSError as exc:
+                self._append_log(f'Skipped-version choice could not be saved: {exc}\n')
+            self._show_update_result(cached_result(APP_VERSION, self.update_state))
+
+    def _save_update_preference(self):
+        try:
+            self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self.setting_notice.set(t('update.preference_unsaved'))
+            self._append_log(f'Update check preference save failed: {exc}\n')
+        if self.check_updates.get():
+            self._show_update_result(cached_result(APP_VERSION, self.update_state))
+        else:
+            self._show_update_result(None)
+
     def _toggle_dark_mode(self):
         self.dark_mode.set(not self.dark_mode.get())
         self._apply_theme()
@@ -1214,6 +1312,11 @@ class RefreshGui(tk.Tk):
             style='Coffee.TButton', padding=(dp(5), dp(6), dp(12), dp(6)),
             command=lambda: webbrowser.open('https://ko-fi.com/bluenatto'), cursor='hand2', takefocus=True)
         self.coffee_button.pack(side='left', padx=(0, dp(8)))
+        # Shown only when GitHub has a newer release; a click asks before opening its page.
+        self.update_button = ttk.Button(header_actions, style='Accent.TButton', padding=(dp(10), dp(6)),
+                                        command=self._show_update_dialog, cursor='hand2', takefocus=True)
+        self.update_hint = ThemeHint(self.update_button, lambda: t('update.button_hint',
+            version=self._update_result.latest if self._update_result else ''))
         # Shown only while a session runs, to return to the compact tracker after expanding.
         self.compact_button = ttk.Button(header_actions, text=t('tracker.compact_action'), padding=(dp(10), dp(6)),
                                          command=self._enter_compact, cursor='hand2')
@@ -1760,6 +1863,7 @@ class RefreshGui(tk.Tk):
             self.dark_mode.set(parser.getboolean("GUI", "dark_mode", fallback=False))
             self.credits_seen.set(parser.getboolean("GUI", "credits_seen", fallback=False))
             self.credits_on_startup.set(parser.getboolean("GUI", "show_credits_on_startup", fallback=False))
+            self.check_updates.set(parser.getboolean('GUI', 'check_for_updates', fallback=True))
             self.adb_hint_dismissed.set(parser.getboolean("GUI", "adb_hint_dismissed", fallback=False))
             self.device.set(parser.get("GUI", "device", fallback=self.device.get()))
             mode = parser.get('GUI','control_mode',fallback=DEFAULT_CONTROL_MODE)
@@ -1876,6 +1980,7 @@ class RefreshGui(tk.Tk):
         parser["GUI"]["dark_mode"] = str(self.dark_mode.get())
         parser["GUI"]["credits_seen"] = str(self.credits_seen.get())
         parser["GUI"]["show_credits_on_startup"] = str(self.credits_on_startup.get())
+        parser['GUI']['check_for_updates'] = str(self.check_updates.get())
         parser["GUI"]["adb_hint_dismissed"] = str(self.adb_hint_dismissed.get())
         parser["GUI"]["device"] = self._device_address()
         parser['GUI']['control_mode'] = self.control_mode.get()
@@ -2983,6 +3088,8 @@ class RefreshGui(tk.Tk):
                 self._engine_started()
             elif kind == "io_error":
                 self._append_log(f"\nEngine I/O ended: {value}\n")
+            elif kind == 'update':
+                self._update_check_finished(*value)
             elif kind == "devices":
                 self._device_scan_busy = False
                 token, value, background = value
@@ -3484,7 +3591,9 @@ def main(argv=None):
                 root.destroy()
             return 2
         parser.error(str(error))
-    RefreshGui().mainloop()
+    app = RefreshGui()
+    app.schedule_update_check()  # here, not in __init__: tests that build the window never reach the network
+    app.mainloop()
     return 0
 
 

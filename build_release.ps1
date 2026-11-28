@@ -55,6 +55,7 @@ $mapping = [ordered]@{
     'e7_windows_icon.py' = 'e7_windows_icon.py'
     'e7_user_data.py' = 'e7_user_data.py'
     'e7_import_dialog.py' = 'e7_import_dialog.py'
+    'e7_update_check.py' = 'e7_update_check.py'
     'engine-location.example.ini' = 'engine-location.example.ini'
     'LICENSE' = 'LICENSE'
     'CREDITS.txt' = 'CREDITS.txt'

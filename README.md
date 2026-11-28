@@ -145,7 +145,13 @@ can import later from **Settings › Advanced › Import settings from an older
 version**. If that doesn't work for you, copy `ADBconfig.ini`,
 `ShopRefreshGUI.ini` and `ShopRefreshHistory` from the old `runtime` into the
 new one before the first start; they are then moved over automatically. Set
-`E7_DATA_DIR` to use a different folder. There's no auto-updater yet.
+`E7_DATA_DIR` to use a different folder.
+
+Once a day the app asks GitHub for the latest release number. When a newer
+version exists, a **⬆ v…** button appears in the window header; it asks before
+opening the release page and never downloads or installs anything. Turn the
+check off with **Check for new versions on startup** in About & Credits, or set
+`E7_NO_UPDATE_CHECK=1`.
 
 ## Source and credits
 
