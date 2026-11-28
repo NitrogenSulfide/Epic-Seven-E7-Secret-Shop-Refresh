@@ -34,3 +34,27 @@ private BuildPython environment. They build matching
 GUI/engine components, then assemble the player ZIP and optional source archive
 with checksums and private build manifests. No installed runtime or private
 screenshots/settings are packaged.
+
+## Signing releases for one-click updates
+
+The app installs an update only when the release also carries
+`E7ShopRefresh-<version>.zip.minisig`, a minisign-format Ed25519 signature that
+checks against the public key built into `e7_update_install.PUBLIC_KEY`. The
+signature's trusted comment names the version, so an older signed zip cannot be
+passed off as a newer one.
+
+The maintainer tool is `tools/e7_release_sign.py` (Windows):
+
+- `keygen` makes the release key once and prints the public key. The secret key
+  is kept DPAPI-protected for the current Windows account in
+  `%USERPROFILE%\.e7-release-signing\release.key`, never in the repository.
+- `export-backup --out FILE` writes a password-protected copy; keep it and the
+  password apart and off the build PC. `import-backup FILE` restores it on a new
+  PC or account. Without the key, players have to update by hand once to a
+  release with a new built-in key.
+- `sign ZIP --version V` / `verify ZIP --version V`.
+
+`build_release_assets.ps1 -Sign` signs the player zip after packaging and lists
+the `.minisig` in `SHA256SUMS.txt`; upload it to the release together with the
+zip. A forked build should run `keygen` and put its own public key in
+`e7_update_install.PUBLIC_KEY`.

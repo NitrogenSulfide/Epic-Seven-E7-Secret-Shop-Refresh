@@ -43,7 +43,7 @@ from e7_connection import check_connection, ConnectionCheck, endpoint_key
 from e7_windows_capture import WindowsCapture
 from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_DIR_VARIABLE, needs_import_choice,
                           find_older_installs, default_search_roots, record_fresh_start, import_older_install,
-                          has_user_data, ImportRefused)
+                          has_user_data, ImportRefused, default_data_directory)
 
 PROJECT_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 # Windows uses the installed player folder; elsewhere the source folder is the engine.
@@ -1136,12 +1136,22 @@ class RefreshGui(tk.Tk):
         job['dialog'].set_stage(t('update.starting', version=installed.version), cancellable=False)
         self._event(f'Version {installed.version} unpacked into {installed.folder}',
                     t('update.log_unpacked', version=installed.version, folder=installed.folder))
+        if job['cancel'].is_set():  # Cancel came in while unpacking finished
+            update_install.discard(installed)
+            self._update_install_failed(result, update_install.Cancelled())
+            return
         data_folder = DATA_DIR if DATA_DIR is not None else installed.folder
+        # The new copy must use this copy's settings folder: always when E7_DATA_DIR is set
+        # (it may be relative), and when this run fell back from the per-user folder.
+        pinned = None
+        if DATA_DIR is not None and ((os.environ.get(DATA_DIR_VARIABLE) or '').strip()
+                                     or Path(DATA_DIR).absolute() != default_data_directory().absolute()):
+            pinned = DATA_DIR
         try:
             self._flush_autosave()  # the new copy reads these settings as it starts
             token = update_install.write_handover(data_folder, from_version=APP_VERSION,
                                                   from_folder=PROJECT_DIR, installed=installed)
-            process = update_install.launch(installed, token, data_folder=DATA_DIR)
+            process = update_install.launch(installed, token, data_folder=pinned)
         except (OSError, update_install.UpdateError) as exc:
             self._update_install_failed(result, update_install.UpdateError('start', exc), installed)
             return
@@ -1160,6 +1170,14 @@ class RefreshGui(tk.Tk):
             self.destroy()  # the new copy has its window up; this one steps aside
             return
         if job['process'].poll() is not None or time.monotonic() > job['deadline']:
+            if not update_install.revoke_handover(job['data_folder'], job['token']):
+                self.after(0, self._wait_for_new_copy)  # it answered just now
+                return
+            if job['process'].poll() is None:
+                try:
+                    job['process'].terminate()  # our own child; a late start must not run beside us
+                except OSError:
+                    pass
             self._update_install_failed(job['result'], update_install.UpdateError('start', 'no answer'),
                                         job['installed'])
             return

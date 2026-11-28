@@ -1,5 +1,6 @@
 """One-click update: fake downloads and temporary folders only. Any real connection fails the test."""
 from contextlib import ExitStack, contextmanager
+import configparser
 import io
 import json
 import os
@@ -259,6 +260,49 @@ class InstallTests(unittest.TestCase):
         installed = self.prepare(self.downloads(package(files={'engine-location.ini': DEFAULT_INI + '# new\n'})))
         self.assertIn('# new', (installed.folder / 'engine-location.ini').read_text())
 
+    def test_the_bytes_checked_are_the_bytes_unpacked(self):
+        genuine = package(files={'runtime/E7ADBShopRefresh.exe': 'genuine engine'})
+        forged = package(files={'runtime/E7ADBShopRefresh.exe': 'forged engine'})
+        real_verify = ui.verify_package
+
+        def verify_then_swap(*args, **kwargs):
+            real_verify(*args, **kwargs)
+            (self.work / 'E7ShopRefresh-0.2.9.zip').write_bytes(forged)  # another process swaps the file
+        with patch.object(ui, 'verify_package', verify_then_swap):
+            installed = self.prepare(self.downloads(genuine))
+        self.assertEqual((installed.folder / 'runtime' / 'E7ADBShopRefresh.exe').read_text(), 'genuine engine')
+
+    def test_cancel_during_unpacking_installs_nothing(self):
+        flag = []
+        real_unpack = ui.unpack
+
+        def unpack_then_cancel(*args, **kwargs):
+            staging = real_unpack(*args, **kwargs)
+            flag.append(True)
+            return staging
+        with patch.object(ui, 'unpack', unpack_then_cancel), self.assertRaises(ui.Cancelled):
+            self.prepare(self.downloads(), cancelled=lambda: bool(flag))
+        self.assertEqual(self.folders(), ['E7 Secret Shop Refresh 0.2.8', 'data'])
+
+    def test_relative_custom_engine_location_keeps_pointing_into_the_old_folder(self):
+        (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = custom-runtime\n')
+        installed = self.prepare(self.downloads())
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(installed.folder / 'engine-location.ini', encoding='utf-8')
+        self.assertEqual(Path(config.get('engine', 'directory')), (self.current / 'custom-runtime').resolve())
+
+    def test_environment_based_engine_location_is_copied_as_written(self):
+        (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = %USERPROFILE%\\E7 engine\n')
+        installed = self.prepare(self.downloads())
+        self.assertIn('%USERPROFILE%\\E7 engine', (installed.folder / 'engine-location.ini').read_text())
+
+    def test_discard_removes_only_the_new_versions_folder(self):
+        installed = self.prepare(self.downloads())
+        self.assertFalse(ui.discard(ui.Installed(self.current, '0.2.9')))
+        self.assertTrue(ui.discard(ui.Installed(self.root / 'data', '0.2.9')) is False)
+        self.assertTrue(ui.discard(installed))
+        self.assertEqual(self.folders(), ['E7 Secret Shop Refresh 0.2.8', 'data'])
+
     def test_only_github_download_links_are_followed(self):
         allowed = ['https://github.com/x', 'https://objects.githubusercontent.com/x',
                    'https://release-assets.githubusercontent.com/x']
@@ -329,6 +373,31 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(options['cwd'], str(self.new))
         self.assertEqual(options['env'][ui.TOKEN_VARIABLE], 'abc')
         self.assertEqual(options['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+
+    def test_a_revoked_handover_cannot_be_taken_late(self):
+        token = ui.write_handover(self.data, from_version='0.2.8', from_folder=self.data, installed=self.installed)
+        self.assertTrue(ui.revoke_handover(self.data, token))
+        self.assertIsNone(ui.acknowledge_handover(self.data, token, self.new))
+        self.assertFalse(ui.handover_started(self.data, token))
+
+    def test_a_handover_already_taken_is_not_revoked(self):
+        token = ui.write_handover(self.data, from_version='0.2.8', from_folder=self.data, installed=self.installed)
+        self.assertIsNotNone(ui.acknowledge_handover(self.data, token, self.new))
+        self.assertFalse(ui.revoke_handover(self.data, token))
+        self.assertTrue(ui.handover_started(self.data, token))
+
+    def test_launch_pins_the_data_folder_only_when_asked(self):
+        started = []
+
+        def popen(command, **options):
+            started.append(options['env'])
+            return 'process'
+        with patch.dict(os.environ, {'E7_DATA_DIR': ''}):
+            os.environ.pop('E7_DATA_DIR')
+            ui.launch(self.installed, 'abc', popen=popen)
+            ui.launch(self.installed, 'abc', popen=popen, data_folder=self.data)
+        self.assertNotIn('E7_DATA_DIR', started[0])
+        self.assertEqual(started[1]['E7_DATA_DIR'], str(self.data.absolute()))
 
     def test_launch_failure_is_an_update_error(self):
         def popen(*_args, **_kwargs):

@@ -149,9 +149,17 @@ new one before the first start; they are then moved over automatically. Set
 
 At startup, at most once a day, the app asks GitHub for the latest release
 number. When a newer version exists, a **⬆ v…** button appears in the window
-header; it asks before opening the release page and never downloads or
-installs anything. Turn the check off with **Check for new versions on
-startup** in About & Credits, or set `E7_NO_UPDATE_CHECK=1`.
+header. Click it and choose **Update now**: the app downloads the new release
+from GitHub, checks its signature, unpacks it into a new
+`E7 Secret Shop Refresh <version>` folder next to the current one, moves your
+shortcuts to it and restarts into it. Your settings carry over (they live in
+your user folder), and the old folder is left as it was, so you can go back by
+opening the old `E7 Secret Shop Refresh.exe`; delete the old folder when you no
+longer need it. Updates never start while a session is running, and a download
+whose signature does not check out is thrown away. Releases without a signature
+only offer the release page. In a source checkout (including Linux) the dialog
+shows `git pull --ff-only` to copy instead. Turn the check off with **Check for
+new versions on startup** in About & Credits, or set `E7_NO_UPDATE_CHECK=1`.
 
 ## Source and credits
 

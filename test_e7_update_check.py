@@ -797,6 +797,51 @@ class UpdateGuiTests(unittest.TestCase):
                 app.update()
             self.assertFalse(gui.update_install.handover_started(self.folder, token))
 
+    def test_a_new_copy_that_never_answers_is_stopped_and_cannot_take_over_later(self):
+        with self.window() as app:
+            self.offer(app)
+            new = self.folder / 'E7 Secret Shop Refresh 0.2.9'
+            new.mkdir()
+            stopped, tokens = [], []
+
+            class Slow:
+                def poll(self):
+                    return None if not stopped else 1
+
+                def terminate(self):
+                    stopped.append(True)
+
+            def launch(installed, token, **_kwargs):
+                tokens.append(token)
+                return Slow()
+            asked = []
+            with patch.object(gui.update_install, 'prepare', lambda *a, **k: gui.update_install.Installed(new, '0.2.9')), \
+                    patch.object(gui.update_install, 'launch', launch), \
+                    patch.object(gui.update_install, 'HANDOVER_TIMEOUT', 0), \
+                    patch.object(gui.messagebox, 'askyesno', lambda title, text, **_k: asked.append(text) or False):
+                self.choose(app, 'install')
+                self.pump(lambda: asked)
+            self.assertEqual(stopped, [True])
+            self.assertIsNone(gui.update_install.acknowledge_handover(self.folder, tokens[0], new))
+            self.assertTrue(app.winfo_exists())
+
+    def test_cancel_after_unpacking_does_not_start_the_new_copy(self):
+        with self.window() as app:
+            self.offer(app)
+            new = self.folder / 'E7 Secret Shop Refresh 0.2.9'
+            new.mkdir()
+            (new / 'VERSION').write_text('0.2.9')
+
+            def prepare(*_a, **_k):
+                app._update_install['cancel'].set()  # Cancel clicked while unpacking finished
+                return gui.update_install.Installed(new, '0.2.9')
+            with patch.object(gui.update_install, 'prepare', prepare), \
+                    patch.object(gui.update_install, 'launch', lambda *a, **k: self.fail('started')):
+                self.choose(app, 'install')
+                self.pump(lambda: app._update_install is None)
+            self.assertIn('Update cancelled; nothing was installed.', [str(v) for v in self.activity()])
+            self.assertFalse(new.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

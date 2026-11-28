@@ -18,6 +18,8 @@ started (see ``write_handover`` / ``acknowledge_handover``); if it does not,
 the old window comes back.
 """
 import configparser
+import hashlib
+import io
 from dataclasses import dataclass
 import json
 import os
@@ -154,12 +156,20 @@ def download(url, target, *, user_agent, max_bytes, progress=None, cancelled=Non
 
 
 def verify_package(package, signature_text, version, public_key=None):
-    """Raise UpdateError('signature') unless package is the signed release zip of exactly version."""
+    """Raise UpdateError('signature') unless package is the signed release zip of exactly version.
+
+    package is a path or the zip's bytes; prepare() passes bytes so the bytes checked
+    are the bytes unpacked, whatever happens to the file on disk meanwhile.
+    """
     public_key = PUBLIC_KEY if public_key is None else public_key
     if not public_key:
         raise UpdateError('signature', 'this build has no release key')
     try:
-        comment = verify_signature(public_key, file_digest(package), signature_text)
+        if isinstance(package, (bytes, bytearray, memoryview)):
+            digest = hashlib.blake2b(package, digest_size=64).digest()
+        else:
+            digest = file_digest(package)
+        comment = verify_signature(public_key, digest, signature_text)
     except SignatureError as error:
         raise UpdateError('signature', error) from error
     except OSError as error:
@@ -181,7 +191,9 @@ def _member_path(name):
 
 
 def unpack(package, parent, version):
-    """Unpack the verified zip into a new staging folder under parent; return it."""
+    """Unpack the verified zip (a path or its bytes) into a new staging folder under parent; return it."""
+    if isinstance(package, (bytes, bytearray, memoryview)):
+        package = io.BytesIO(package)
     parent = Path(parent)
     staging = parent / f'.{APP_FOLDER} {version} update-{os.getpid()}-{secrets.token_hex(4)}'
     try:
@@ -236,6 +248,24 @@ def remove_staging(staging):
     shutil.rmtree(staging, ignore_errors=True)
 
 
+def discard(installed):
+    """Remove a folder prepare() just made, when the update is called off before it starts.
+
+    Only a folder named for that version and holding its VERSION file; never follows links.
+    """
+    folder = Path(installed.folder)
+    base = f'{APP_FOLDER} {installed.version}'
+    if not (folder.name == base or (folder.name.startswith(base + ' (') and folder.name.endswith(')'))):
+        return False
+    try:
+        if folder.is_symlink() or (folder / 'VERSION').read_text(encoding='utf-8-sig').strip() != installed.version:
+            return False
+    except OSError:
+        return False
+    shutil.rmtree(folder, ignore_errors=True)
+    return not folder.exists()
+
+
 def install_folder(parent, version):
     """The folder the new version goes to: 'E7 Secret Shop Refresh 0.2.9', or ' (2)', ' (3)'..."""
     parent = Path(parent)
@@ -262,7 +292,14 @@ def carry_over(old_folder, new_folder):
     chosen = folder(old)
     if not chosen or chosen == folder(new):
         return False  # the packaged default (the new copy's own runtime), or unreadable
-    shutil.copyfile(old, new)
+    if '%' in chosen or '$' in chosen or chosen.startswith('~') or Path(chosen).is_absolute():
+        shutil.copyfile(old, new)  # already independent of the install folder
+        return True
+    # Relative paths resolve against the install folder; keep pointing at the old one.
+    config = configparser.ConfigParser(interpolation=None)
+    config['engine'] = {'directory': str((Path(old_folder) / chosen).resolve())}
+    with open(new, 'w', encoding='utf-8') as stream:
+        config.write(stream)
     return True
 
 
@@ -297,12 +334,19 @@ def prepare(version, current_folder, work_folder, *, user_agent, progress=None, 
         if cancelled is not None and cancelled():
             raise Cancelled()
         report('verify', 0, None)
-        verify_package(package, signature_text, version, public_key)
+        try:
+            data = package.read_bytes()  # at most MAX_PACKAGE; checked and unpacked from memory
+        except OSError as error:
+            raise UpdateError('download', error) from error
+        verify_package(data, signature_text, version, public_key)
         if cancelled is not None and cancelled():
             raise Cancelled()
         report('unpack', 0, None)
-        staging = unpack(package, current_folder.parent, version)
+        staging = unpack(data, current_folder.parent, version)
+        del data
         try:
+            if cancelled is not None and cancelled():
+                raise Cancelled()
             final = install_folder(current_folder.parent, version)
             staging.rename(final)
         except OSError as error:
@@ -400,6 +444,25 @@ def acknowledge_handover(data_folder, token, project_folder):
     return record
 
 
+def revoke_handover(data_folder, token):
+    """In the old copy, giving up: remove the handover unless the new copy already took it.
+
+    Returns True when revoked (the new copy can no longer acknowledge), False when it had started.
+    """
+    record = read_handover(data_folder)
+    if record is None or not secrets.compare_digest(record['token'], token):
+        return True
+    if record.get('started') is True:
+        return False
+    try:
+        (Path(data_folder) / HANDOVER_FILE).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True  # the caller stops the new copy either way
+    return True
+
+
 def handover_started(data_folder, token):
     record = read_handover(data_folder)
     return bool(record and secrets.compare_digest(record['token'], token) and record.get('started') is True)
@@ -419,7 +482,7 @@ def launch(installed, token, *, popen=subprocess.Popen, data_folder=None):
     """Start the new copy's exe with the handover token; returns the process."""
     environment = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')
     environment[TOKEN_VARIABLE] = token
-    if data_folder is not None and (os.environ.get('E7_DATA_DIR') or '').strip():
+    if data_folder is not None:  # the caller passes it when the default would differ
         environment['E7_DATA_DIR'] = str(Path(data_folder).absolute())
     exe = Path(installed.folder) / EXE_NAME
     try:
