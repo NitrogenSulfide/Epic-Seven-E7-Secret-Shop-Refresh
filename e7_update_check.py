@@ -210,7 +210,8 @@ def _backoff(headers, now):
 
 def _has_signed_package(assets, version):
     """Both the player zip and its signature are attached (names only; the download checks the rest)."""
-    names = {asset.get('name') for asset in assets if isinstance(asset, dict)} if isinstance(assets, list) else set()
+    names = ({asset.get('name') for asset in assets if isinstance(asset, dict) and isinstance(asset.get('name'), str)}
+             if isinstance(assets, list) else set())
     package = f'E7ShopRefresh-{version}.zip'
     return package in names and package + '.minisig' in names
 

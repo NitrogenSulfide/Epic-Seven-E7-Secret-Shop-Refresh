@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -296,6 +297,28 @@ class InstallTests(unittest.TestCase):
         installed = self.prepare(self.downloads())
         self.assertIn('%USERPROFILE%\\E7 engine', (installed.folder / 'engine-location.ini').read_text())
 
+    def test_engine_location_rewrite_keeps_the_rest_and_ignores_spelling(self):
+        (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = custom-runtime\nnote = kept\n')
+        installed = self.prepare(self.downloads())
+        self.assertIn('note = kept', (installed.folder / 'engine-location.ini').read_text())
+        (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = RUNTIME\\\n')
+        installed = self.prepare(self.downloads(package(files={'engine-location.ini': DEFAULT_INI + '# new\n'})))
+        self.assertIn('# new', (installed.folder / 'engine-location.ini').read_text())
+
+    def test_work_folder_is_left_empty_and_a_busy_rename_is_retried(self):
+        real, calls = Path.rename, []
+
+        def rename(path, target):
+            calls.append(target)
+            if len(calls) < 3:
+                raise PermissionError('scanner has it open')
+            return real(path, target)
+        with patch.object(Path, 'rename', rename), patch.object(ui.time, 'sleep'):
+            installed = self.prepare(self.downloads())
+        self.assertEqual(len(calls), 3)
+        self.assertTrue((installed.folder / ui.EXE_NAME).exists())
+        self.assertEqual(list(self.work.iterdir()), [])
+
     def test_discard_removes_only_the_new_versions_folder(self):
         installed = self.prepare(self.downloads())
         self.assertFalse(ui.discard(ui.Installed(self.current, '0.2.9')))
@@ -399,6 +422,15 @@ class HandoverTests(unittest.TestCase):
         self.assertNotIn('E7_DATA_DIR', started[0])
         self.assertEqual(started[1]['E7_DATA_DIR'], str(self.data.absolute()))
 
+    def test_stopping_a_started_copy_stops_its_whole_process_tree(self):
+        calls, process = [], SimpleNamespace(pid=4321, terminated=False)
+        process.terminate = lambda: setattr(process, 'terminated', True)
+        with patch.object(ui.os, 'name', 'nt'):
+            ui.stop_process(process, run=lambda command, **_options: calls.append(command))
+        self.assertTrue(calls[0][0].lower().endswith('system32\\taskkill.exe'))
+        self.assertEqual(calls[0][1:], ['/T', '/F', '/PID', '4321'])
+        self.assertTrue(process.terminated)
+
     def test_launch_failure_is_an_update_error(self):
         def popen(*_args, **_kwargs):
             raise OSError('blocked')
@@ -415,6 +447,7 @@ class HandoverTests(unittest.TestCase):
         moved = ui.retarget_shortcuts('C:\\old\\E7 Secret Shop Refresh.exe', 'C:\\new\\E7 Secret Shop Refresh.exe', run=run)
         self.assertEqual(moved, ['C:\\Users\\x\\Desktop\\E7.lnk'])
         command, options = calls[0]
+        self.assertTrue(Path(command[0]).is_absolute(), 'never a powershell.exe found in the app folder')
         self.assertEqual(options['env']['E7_OLD_EXE'], 'C:\\old\\E7 Secret Shop Refresh.exe')
         self.assertNotIn('C:\\old', ' '.join(command), 'paths must not be pasted into the script')
 
@@ -442,7 +475,7 @@ class InstallableFlagTests(unittest.TestCase):
 
     def test_release_without_signature_or_odd_assets_is_not(self):
         for assets in ([{'name': 'E7ShopRefresh-0.2.9.zip'}], [{'name': 'E7ShopRefresh-0.2.8.zip.minisig'},
-                       {'name': 'E7ShopRefresh-0.2.9.zip'}], 'nope', [5, None], None):
+                       {'name': 'E7ShopRefresh-0.2.9.zip'}], 'nope', [5, None], None, [{'name': ['x']}, {'name': 5}]):
             with self.subTest(assets=assets):
                 result, state = uc.check('0.2.8', {'installable': True, 'latest': '0.2.8'}, now=self.NOW,
                                          fetch=self.answer(assets))

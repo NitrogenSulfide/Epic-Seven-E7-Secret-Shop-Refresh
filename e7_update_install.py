@@ -19,6 +19,7 @@ the old window comes back.
 """
 import configparser
 import hashlib
+import http.client
 import io
 from dataclasses import dataclass
 import json
@@ -26,6 +27,7 @@ import os
 from pathlib import Path, PurePosixPath
 import secrets
 import shutil
+import tempfile
 import subprocess
 import time
 import urllib.parse
@@ -147,7 +149,7 @@ def download(url, target, *, user_agent, max_bytes, progress=None, cancelled=Non
     except UpdateError:
         partial.unlink(missing_ok=True)
         raise
-    except (OSError, ValueError) as error:  # URLError and HTTPError are OSErrors
+    except (OSError, ValueError, http.client.HTTPException) as error:  # URLError/HTTPError are OSErrors
         partial.unlink(missing_ok=True)
         raise UpdateError('download', error) from error
     except BaseException:
@@ -176,6 +178,18 @@ def verify_package(package, signature_text, version, public_key=None):
         raise UpdateError('download', error) from error
     if comment != trusted_comment(version):
         raise UpdateError('signature', f'signed for {comment!r}')
+
+
+def _is_link(path):
+    """A symlink or an NTFS junction (is_symlink() misses junctions)."""
+    path = Path(path)
+    isjunction = getattr(os.path, 'isjunction', None)
+    return path.is_symlink() or bool(isjunction and isjunction(path))
+
+
+def _system_tool(*parts):
+    """An absolute System32 path, so an elevated copy never runs a planted tool from its own folder."""
+    return str(Path(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', *parts))
 
 
 def _member_path(name):
@@ -215,11 +229,16 @@ def unpack(package, parent, version):
                 seen.add(key)
                 planned.append((member, path))
             staging.mkdir()
+            written = 0
             for member, path in planned:
                 destination = staging.joinpath(*path.parts)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(member) as source, destination.open('xb') as target:
-                    shutil.copyfileobj(source, target, 1 << 20)
+                    while block := source.read(1 << 20):
+                        written += len(block)
+                        if written > MAX_UNPACKED:  # the sizes in the zip's index are not trusted
+                            raise UpdateError('unpack', 'too large when unpacked')
+                        target.write(block)
         found = (staging / 'VERSION').read_text(encoding='utf-8-sig').strip() if (staging / 'VERSION').is_file() else ''
         if found != version:
             raise UpdateError('unpack', f'the package says version {found or "?"}')
@@ -243,7 +262,7 @@ def remove_staging(staging):
     staging = Path(staging)
     if not staging.name.startswith(f'.{APP_FOLDER} ') or ' update-' not in staging.name:
         return
-    if staging.is_symlink() or not staging.is_dir():
+    if _is_link(staging) or not staging.is_dir():
         return
     shutil.rmtree(staging, ignore_errors=True)
 
@@ -258,7 +277,7 @@ def discard(installed):
     if not (folder.name == base or (folder.name.startswith(base + ' (') and folder.name.endswith(')'))):
         return False
     try:
-        if folder.is_symlink() or (folder / 'VERSION').read_text(encoding='utf-8-sig').strip() != installed.version:
+        if _is_link(folder) or (folder / 'VERSION').read_text(encoding='utf-8-sig').strip() != installed.version:
             return False
     except OSError:
         return False
@@ -272,32 +291,35 @@ def install_folder(parent, version):
     base = f'{APP_FOLDER} {version}'
     for number in range(1, 100):
         candidate = parent / (base if number == 1 else f'{base} ({number})')
-        if not candidate.exists() and not candidate.is_symlink():
+        if not candidate.exists() and not _is_link(candidate):
             return candidate
     raise UpdateError('unpack', f'too many folders named {base}')
 
 
 def carry_over(old_folder, new_folder):
     """Keep a custom engine folder: copy engine-location.ini when it names another folder than the new one's."""
-    def folder(path):
+    def read(path):
         config = configparser.ConfigParser(interpolation=None)
         try:
             with open(path, encoding='utf-8-sig') as stream:
                 config.read_file(stream)
-            return config.get('engine', 'directory').strip()
+            return config, config.get('engine', 'directory').strip()
         except (OSError, UnicodeError, configparser.Error):
-            return None
+            return None, None
+
+    def same(a, b):
+        return a is not None and b is not None and os.path.normcase(os.path.normpath(a)) == os.path.normcase(
+            os.path.normpath(b))
 
     old, new = Path(old_folder) / 'engine-location.ini', Path(new_folder) / 'engine-location.ini'
-    chosen = folder(old)
-    if not chosen or chosen == folder(new):
+    config, chosen = read(old)
+    if not chosen or same(chosen, read(new)[1]):
         return False  # the packaged default (the new copy's own runtime), or unreadable
     if '%' in chosen or '$' in chosen or chosen.startswith('~') or Path(chosen).is_absolute():
         shutil.copyfile(old, new)  # already independent of the install folder
         return True
     # Relative paths resolve against the install folder; keep pointing at the old one.
-    config = configparser.ConfigParser(interpolation=None)
-    config['engine'] = {'directory': str((Path(old_folder) / chosen).resolve())}
+    config['engine']['directory'] = str((Path(old_folder) / chosen).resolve())
     with open(new, 'w', encoding='utf-8') as stream:
         config.write(stream)
     return True
@@ -316,6 +338,9 @@ def prepare(version, current_folder, work_folder, *, user_agent, progress=None, 
     work = Path(work_folder)
     try:
         work.mkdir(parents=True, exist_ok=True)
+        if _is_link(work):
+            raise UpdateError('download', f'{work} is a link; not downloading there')
+        work = Path(tempfile.mkdtemp(prefix='update-', dir=work))
     except OSError as error:
         raise UpdateError('download', error) from error
     package = work / package_name(version)
@@ -348,7 +373,7 @@ def prepare(version, current_folder, work_folder, *, user_agent, progress=None, 
             if cancelled is not None and cancelled():
                 raise Cancelled()
             final = install_folder(current_folder.parent, version)
-            staging.rename(final)
+            _rename_with_retry(staging, final)
         except OSError as error:
             remove_staging(staging)
             raise UpdateError('unpack', error) from error
@@ -366,6 +391,22 @@ def prepare(version, current_folder, work_folder, *, user_agent, progress=None, 
                 leftover.unlink(missing_ok=True)
             except OSError:
                 pass
+        try:
+            work.rmdir()
+        except OSError:
+            pass
+
+
+def _rename_with_retry(source, target, attempts=20, pause=0.25):
+    """Antivirus often holds a just-unpacked exe for a moment, which blocks renaming its folder."""
+    for attempt in range(attempts):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(pause)
 
 
 _RETARGET_SCRIPT = r'''
@@ -375,10 +416,16 @@ $new = [IO.Path]::GetFullPath($env:E7_NEW_EXE)
 $oldDir = [IO.Path]::GetDirectoryName($old)
 $newDir = [IO.Path]::GetDirectoryName($new)
 $shell = New-Object -ComObject WScript.Shell
-$folders = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'),
-             [Environment]::GetFolderPath('CommonDesktopDirectory'))
-foreach ($folder in $folders | Where-Object { $_ } | Select-Object -Unique) {
-    Get-ChildItem -LiteralPath $folder -Filter *.lnk -File -ErrorAction SilentlyContinue | ForEach-Object {
+$flat = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+$deep = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
+$links = @()
+foreach ($folder in $flat | Where-Object { $_ } | Select-Object -Unique) {
+    $links += Get-ChildItem -LiteralPath $folder -Filter *.lnk -File -ErrorAction SilentlyContinue
+}
+foreach ($folder in $deep | Where-Object { $_ } | Select-Object -Unique) {
+    $links += Get-ChildItem -LiteralPath $folder -Filter *.lnk -File -Recurse -ErrorAction SilentlyContinue
+}
+$links | ForEach-Object {
         try {
             $link = $shell.CreateShortcut($_.FullName)
             if ($link.TargetPath -and [IO.Path]::GetFullPath($link.TargetPath) -ieq $old) {
@@ -386,11 +433,15 @@ foreach ($folder in $folders | Where-Object { $_ } | Select-Object -Unique) {
                 if (-not $link.WorkingDirectory -or [IO.Path]::GetFullPath($link.WorkingDirectory) -ieq $oldDir) {
                     $link.WorkingDirectory = $newDir
                 }
+                $icon = $link.IconLocation
+                $comma = $icon.LastIndexOf(',')
+                if ($comma -gt 0 -and [IO.Path]::GetFullPath($icon.Substring(0, $comma)) -ieq $old) {
+                    $link.IconLocation = $new + $icon.Substring($comma)
+                }
                 $link.Save()
                 Write-Output $_.FullName
             }
         } catch { }
-    }
 }
 '''
 
@@ -399,7 +450,7 @@ def retarget_shortcuts(old_exe, new_exe, *, run=subprocess.run):
     """Point Desktop and Start-menu shortcuts of old_exe at new_exe. Returns the changed .lnk paths."""
     environment = dict(os.environ, E7_OLD_EXE=str(old_exe), E7_NEW_EXE=str(new_exe))
     try:
-        finished = run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        finished = run([_system_tool('WindowsPowerShell', 'v1.0', 'powershell.exe'), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                         '-Command', _RETARGET_SCRIPT], env=environment, capture_output=True, text=True,
                        timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError):
@@ -468,14 +519,36 @@ def handover_started(data_folder, token):
     return bool(record and secrets.compare_digest(record['token'], token) and record.get('started') is True)
 
 
-def _write_json(path, record):
+def _write_json(path, record, attempts=20, pause=0.05):
     temp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
     try:
         temp.write_text(json.dumps(record, indent=2), encoding='utf-8')
-        temp.replace(path)
+        for attempt in range(attempts):
+            try:
+                temp.replace(path)
+                break
+            except PermissionError:  # the other copy (or a scanner) has it open for a moment
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(pause)
     except OSError:
         temp.unlink(missing_ok=True)
         raise
+
+
+def stop_process(process, *, run=subprocess.run):
+    """Stop a copy this app started, with its children: a one-file exe runs as two processes."""
+    pid = getattr(process, 'pid', None)
+    if os.name == 'nt' and isinstance(pid, int):
+        try:
+            run([_system_tool('taskkill.exe'), '/T', '/F', '/PID', str(pid)], capture_output=True, timeout=30,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.terminate()
+    except OSError:
+        pass
 
 
 def launch(installed, token, *, popen=subprocess.Popen, data_folder=None):

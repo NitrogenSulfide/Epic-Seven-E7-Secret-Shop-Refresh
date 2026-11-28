@@ -97,8 +97,10 @@ def keygen(args):
     print('Next: run export-backup and keep the backup somewhere other than this PC.')
 
 
-def _backup_keys(password, salt):
-    material = hashlib.scrypt(password.encode('utf-8'), salt=salt, dklen=64, **_SCRYPT)
+def _backup_keys(password, salt, params=None):
+    settings = dict(_SCRYPT, **(params or {}))
+    settings['maxmem'] = max(_SCRYPT['maxmem'], 128 * settings['n'] * settings['r'] * settings['p'] + (1 << 24))
+    material = hashlib.scrypt(password.encode('utf-8'), salt=salt, dklen=64, **settings)
     return material[:32], material[32:]
 
 
@@ -125,13 +127,22 @@ def import_backup(args):
     record = json.loads(Path(args.backup).read_text(encoding='utf-8'))
     if record.get('format') != 'e7-release-key-backup-1':
         raise SystemExit('Not a release key backup.')
-    password = getpass.getpass('Backup password: ')
-    stream, mac_key = _backup_keys(password, bytes.fromhex(record['salt']))
+    stored = record.get('scrypt') or {}
+    params = dict(n=stored.get('n'), r=stored.get('r'), p=stored.get('p'))
+    if not all(isinstance(v, int) and v > 0 for v in params.values()) or params['n'] > 2 ** 20 or \
+            params['r'] > 32 or params['p'] > 16:
+        raise SystemExit('Damaged backup: bad scrypt settings.')
     key_id, sealed = bytes.fromhex(record['key_id']), bytes.fromhex(record['sealed'])
+    if len(key_id) != e7_signature.KEY_ID_SIZE or len(sealed) != 32:
+        raise SystemExit('Damaged backup.')
+    password = getpass.getpass('Backup password: ')
+    stream, mac_key = _backup_keys(password, bytes.fromhex(record['salt']), params)
     if not hmac.compare_digest(hmac.new(mac_key, key_id + sealed, hashlib.sha256).digest(),
                                bytes.fromhex(record['tag'])):
         raise SystemExit('Wrong password or damaged backup.')
     seed = bytes(a ^ b for a, b in zip(sealed, stream))
+    if record.get('public') and _public_line(key_id, seed) != record['public']:
+        raise SystemExit('Damaged backup: the key does not match its public key.')
     _save_key(Path(args.key), key_id, seed)
     print(f'Key restored: {args.key}')
 
@@ -152,6 +163,8 @@ def sign(args):
                                        f'signature for {package.name}')
     _check(package, args.version, text)
     target = package.with_name(package.name + '.minisig')
+    if target.exists():
+        raise SystemExit(f'{target} already exists; build into a new folder.')
     with open(target, 'x', encoding='utf-8', newline='\n') as out:
         out.write(text)
     print(f'Signed: {target}')

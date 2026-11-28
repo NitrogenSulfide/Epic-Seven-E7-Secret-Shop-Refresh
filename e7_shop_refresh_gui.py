@@ -1093,7 +1093,13 @@ class RefreshGui(tk.Tk):
         else:
             work_folder = Path(tempfile.gettempdir()) / 'e7-shop-refresh-updates'
 
-        def progress(stage, done, total):
+        shown = {'stage': None, 'at': 0.0}
+
+        def progress(stage, done, total):  # at most ~10 updates a second reach the window
+            now = time.monotonic()
+            if stage == shown['stage'] and now - shown['at'] < 0.1 and done != total:
+                return
+            shown.update(stage=stage, at=now)
             self.log_queue.put((None, 'update-progress', (stage, done, total)))
 
         def work():
@@ -1108,8 +1114,8 @@ class RefreshGui(tk.Tk):
 
     def _update_install_progress(self, stage, done, total):
         job = self._update_install
-        if job is None or job.get('process') is not None:
-            return
+        if job is None or job.get('process') is not None or job['cancel'].is_set():
+            return  # keeps "Cancelling..." on screen
         version = job['result'].latest
 
         def megabytes(value):
@@ -1133,13 +1139,13 @@ class RefreshGui(tk.Tk):
         if error is not None:
             self._update_install_failed(result, error)
             return
-        job['dialog'].set_stage(t('update.starting', version=installed.version), cancellable=False)
-        self._event(f'Version {installed.version} unpacked into {installed.folder}',
-                    t('update.log_unpacked', version=installed.version, folder=installed.folder))
         if job['cancel'].is_set():  # Cancel came in while unpacking finished
             update_install.discard(installed)
             self._update_install_failed(result, update_install.Cancelled())
             return
+        job['dialog'].set_stage(t('update.starting', version=installed.version), cancellable=False)
+        self._event(f'Version {installed.version} unpacked into {installed.folder}',
+                    t('update.log_unpacked', version=installed.version, folder=installed.folder))
         data_folder = DATA_DIR if DATA_DIR is not None else installed.folder
         # The new copy must use this copy's settings folder: always when E7_DATA_DIR is set
         # (it may be relative), and when this run fell back from the per-user folder.
@@ -1152,7 +1158,7 @@ class RefreshGui(tk.Tk):
             token = update_install.write_handover(data_folder, from_version=APP_VERSION,
                                                   from_folder=PROJECT_DIR, installed=installed)
             process = update_install.launch(installed, token, data_folder=pinned)
-        except (OSError, update_install.UpdateError) as exc:
+        except Exception as exc:  # anything: the dialog must not stay stuck without its Cancel
             self._update_install_failed(result, update_install.UpdateError('start', exc), installed)
             return
         job.update(installed=installed, token=token, process=process, data_folder=data_folder,
@@ -1174,10 +1180,7 @@ class RefreshGui(tk.Tk):
                 self.after(0, self._wait_for_new_copy)  # it answered just now
                 return
             if job['process'].poll() is None:
-                try:
-                    job['process'].terminate()  # our own child; a late start must not run beside us
-                except OSError:
-                    pass
+                update_install.stop_process(job['process'])  # our own child; a late start must not run beside us
             self._update_install_failed(job['result'], update_install.UpdateError('start', 'no answer'),
                                         job['installed'])
             return
