@@ -100,6 +100,11 @@ class EngineLocationTests(unittest.TestCase):
             def __init__(self):
                 observed.append(gui.APP_DIR)
 
+            def finish_update_handover(self):
+
+                pass
+
+
             def schedule_update_check(self):
                 observed.append("update check")
 

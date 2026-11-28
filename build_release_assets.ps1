@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory=$true)][string] $BuildPython,
     [Parameter(Mandatory=$true)][string] $OutputDirectory,
-    [Parameter(Mandatory=$true)][string] $InputHelper
+    [Parameter(Mandatory=$true)][string] $InputHelper,
+    # Sign the player ZIP for one-click updates (needs the release key; see tools/e7_release_sign.py).
+    [switch] $Sign
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -54,10 +56,16 @@ try {
     }
 }
 finally { $zip.Dispose() }
+$signed = @()
+if ($Sign) {
+    & $python (Join-Path $repository 'tools/e7_release_sign.py') sign $player --version $version
+    if ($LASTEXITCODE -ne 0) { throw 'Signing the player ZIP failed.' }
+    $signed = @("$player.minisig")
+}
 $source = Join-Path $output "E7Source-$version.zip"
 & git -c "safe.directory=$safe" -C $repository archive --format=zip "--output=$source" $commit.Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Source archive failed.' }
-$packages = @($player, $source) | ForEach-Object {
+$packages = @($player) + $signed + @($source) | ForEach-Object {
     [ordered]@{
         name = [IO.Path]::GetFileName($_)
         bytes = (Get-Item -LiteralPath $_).Length

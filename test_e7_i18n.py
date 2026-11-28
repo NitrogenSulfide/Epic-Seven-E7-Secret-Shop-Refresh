@@ -131,7 +131,7 @@ class BrazilianPortugueseTests(unittest.TestCase):
 
     def _localized_window(self):
         self.assertEqual(t('session.start'), 'Iniciar sessão')
-        return SimpleNamespace(schedule_update_check=lambda: None, mainloop=lambda: None)
+        return SimpleNamespace(finish_update_handover=lambda: None, schedule_update_check=lambda: None, mainloop=lambda: None)
 
     def test_unreadable_preferences_are_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:

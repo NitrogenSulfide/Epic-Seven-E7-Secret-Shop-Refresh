@@ -10,6 +10,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -28,10 +29,11 @@ from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
 from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon
 from e7_links import PROFILE, release_url, bug_report_url
-from e7_about import AboutDialog, UpdateDialog
+from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_update_check import (CheckResult, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
                              check as check_for_update, disabled_by_environment as update_check_disabled,
                              load_state as load_update_state, save_state as save_update_state)
+import e7_update_install as update_install
 from e7_tracker import CompactTracker, remaining_label
 from e7_report import build_report, anonymize, latest_failure, system_name
 from e7_setup import missing_references, has_builtin_references, RecognitionSetup, verify_setup_engine
@@ -556,6 +558,7 @@ class RefreshGui(tk.Tk):
         self._update_result = None
         self._update_busy = False
         self._update_skip_at_start = None
+        self._update_install = None  # the running one-click update, while its dialog is open
         self._update_manual_waiting = False
         self.adb_hint_dismissed = tk.BooleanVar(value=False)
         self.about_window = None
@@ -1056,9 +1059,15 @@ class RefreshGui(tk.Tk):
         result = self._update_result
         if result is None:
             return
-        dialog = UpdateDialog(self, result.latest, APP_VERSION, scale=self._dp)
+        if update_install.one_click_supported(getattr(sys, 'frozen', False)):
+            mode = 'install' if result.installable else 'page'
+        else:
+            mode = 'source'
+        dialog = UpdateDialog(self, result.latest, APP_VERSION, scale=self._dp, mode=mode)
         self.wait_window(dialog)
-        if dialog.choice == 'open':
+        if dialog.choice == 'install':
+            self._install_update(result)
+        elif dialog.choice == 'open':
             webbrowser.open(result.url)
         elif dialog.choice == 'skip':
             self.update_state = dict(self.update_state, skipped=result.latest)
@@ -1067,6 +1076,149 @@ class RefreshGui(tk.Tk):
             except OSError as exc:
                 self._append_log(f'Skipped-version choice could not be saved: {exc}\n')
             self._show_update_result(cached_result(APP_VERSION, self.update_state))
+
+    def _install_update(self, result):
+        """Update now: download, verify and unpack on a worker thread, then hand over to the new copy."""
+        if self._update_install is not None or self._restart_pending():
+            return
+        if self._checking_connection or (self.process and self.process.poll() is None):
+            messagebox.showinfo(t('update.title'), t('update.stop_first'), parent=self)
+            return
+        cancel = threading.Event()
+        dialog = UpdateProgressDialog(self, scale=self._dp, on_cancel=cancel.set)
+        dialog.set_stage(t('update.downloading_unknown', version=result.latest, done='0.0'))
+        self._update_install = dict(result=result, cancel=cancel, dialog=dialog)
+        if DATA_DIR is not None:
+            work_folder = Path(DATA_DIR) / 'updates'
+        else:
+            work_folder = Path(tempfile.gettempdir()) / 'e7-shop-refresh-updates'
+
+        def progress(stage, done, total):
+            self.log_queue.put((None, 'update-progress', (stage, done, total)))
+
+        def work():
+            try:
+                installed = update_install.prepare(
+                    result.latest, PROJECT_DIR, work_folder, user_agent=f'E7-Secret-Shop-Refresh/{APP_VERSION}',
+                    cancelled=cancel.is_set, progress=progress)
+                self.log_queue.put((None, 'update-ready', (installed, None)))
+            except Exception as error:  # UpdateError, or a bug: either way nothing is switched over
+                self.log_queue.put((None, 'update-ready', (None, error)))
+        threading.Thread(target=work, name='update-install', daemon=True).start()
+
+    def _update_install_progress(self, stage, done, total):
+        job = self._update_install
+        if job is None or job.get('process') is not None:
+            return
+        version = job['result'].latest
+
+        def megabytes(value):
+            return localized_number(value / 1e6, ',.1f')
+        if stage == 'download':
+            if total:
+                job['dialog'].set_stage(t('update.downloading', version=version, done=megabytes(done),
+                                          total=megabytes(total)), done / total)
+            else:
+                job['dialog'].set_stage(t('update.downloading_unknown', version=version, done=megabytes(done)))
+        elif stage == 'verify':
+            job['dialog'].set_stage(t('update.verifying'))
+        elif stage == 'unpack':
+            job['dialog'].set_stage(t('update.unpacking'))
+
+    def _update_install_ready(self, installed, error):
+        job = self._update_install
+        if job is None:
+            return
+        result = job['result']
+        if error is not None:
+            self._update_install_failed(result, error)
+            return
+        job['dialog'].set_stage(t('update.starting', version=installed.version), cancellable=False)
+        self._event(f'Version {installed.version} unpacked into {installed.folder}',
+                    t('update.log_unpacked', version=installed.version, folder=installed.folder))
+        data_folder = DATA_DIR if DATA_DIR is not None else installed.folder
+        try:
+            self._flush_autosave()  # the new copy reads these settings as it starts
+            token = update_install.write_handover(data_folder, from_version=APP_VERSION,
+                                                  from_folder=PROJECT_DIR, installed=installed)
+            process = update_install.launch(installed, token, data_folder=DATA_DIR)
+        except (OSError, update_install.UpdateError) as exc:
+            self._update_install_failed(result, update_install.UpdateError('start', exc), installed)
+            return
+        job.update(installed=installed, token=token, process=process, data_folder=data_folder,
+                   deadline=time.monotonic() + update_install.HANDOVER_TIMEOUT)
+        self.after(250, self._wait_for_new_copy)
+
+    def _wait_for_new_copy(self):
+        job = self._update_install
+        if job is None:
+            return
+        if update_install.handover_started(job['data_folder'], job['token']):
+            self._update_install = None
+            if job['dialog'].winfo_exists():
+                job['dialog'].destroy()
+            self.destroy()  # the new copy has its window up; this one steps aside
+            return
+        if job['process'].poll() is not None or time.monotonic() > job['deadline']:
+            self._update_install_failed(job['result'], update_install.UpdateError('start', 'no answer'),
+                                        job['installed'])
+            return
+        self.after(250, self._wait_for_new_copy)
+
+    def _update_install_failed(self, result, error, installed=None):
+        job, self._update_install = self._update_install, None
+        if job is not None and job['dialog'].winfo_exists():
+            job['dialog'].destroy()
+        reason = getattr(error, 'reason', 'bug')
+        if reason == 'cancelled':
+            self._event('Update cancelled; nothing was installed.', t('update.log_cancelled'))
+            return
+        self._event(f'Update to version {result.latest} failed: {error}',
+                    t('update.log_failed', version=result.latest, error=error))
+        detail = getattr(error, 'detail', '') or str(error)
+        if reason == 'start' and installed is not None:
+            text = t('update.error_start', version=installed.version, folder=installed.folder)
+        elif reason in ('download', 'signature', 'unpack'):
+            text = t(f'update.error_{reason}', detail=detail)
+        else:
+            text = t('update.error_other', detail=detail)
+        if messagebox.askyesno(t('update.failed_title'), t('update.failed', reason=text, current=APP_VERSION),
+                               parent=self):
+            webbrowser.open(result.url)
+
+    def finish_update_handover(self):
+        """In a copy the updater just started: tell the old copy we are up, then move shortcuts."""
+        token = os.environ.pop(update_install.TOKEN_VARIABLE, None)  # not for engine child processes
+        if not token:
+            return
+        data_folder = DATA_DIR if DATA_DIR is not None else PROJECT_DIR
+        self.after(300, lambda: self._acknowledge_update(data_folder, token))
+
+    def _acknowledge_update(self, data_folder, token):
+        record = update_install.acknowledge_handover(data_folder, token, PROJECT_DIR)
+        if record is None:
+            return
+        old, folder = str(record.get('from_version', '?')), str(record.get('from_folder', ''))
+        self._event(f'Updated from version {old} to {APP_VERSION}. '
+                    f'Version {old} is still in {folder} if you need to go back.',
+                    t('update.log_updated', old=old, new=APP_VERSION, folder=folder))
+        if not getattr(sys, 'frozen', False) or not folder:
+            return
+        old_exe, new_exe = Path(folder) / update_install.EXE_NAME, Path(sys.executable)
+
+        def work():
+            try:
+                moved = update_install.retarget_shortcuts(old_exe, new_exe)
+            except Exception:
+                moved = []
+            self.log_queue.put((None, 'update-shortcuts', (moved,)))
+        threading.Thread(target=work, name='update-shortcuts', daemon=True).start()
+
+    def _update_shortcuts_moved(self, moved):
+        if moved:
+            names = ', '.join(Path(path).stem for path in moved)
+            self._event(f'Shortcuts now open version {APP_VERSION}: {names}',
+                        t('update.log_shortcuts', version=APP_VERSION, names=names))
 
     def _save_update_preference(self):
         try:
@@ -3101,6 +3253,12 @@ class RefreshGui(tk.Tk):
                 self._append_log(f"\nEngine I/O ended: {value}\n")
             elif kind == 'update':
                 self._update_check_finished(*value)
+            elif kind == 'update-progress':
+                self._update_install_progress(*value)
+            elif kind == 'update-ready':
+                self._update_install_ready(*value)
+            elif kind == 'update-shortcuts':
+                self._update_shortcuts_moved(*value)
             elif kind == "devices":
                 self._device_scan_busy = False
                 token, value, background = value
@@ -3534,8 +3692,13 @@ class RefreshGui(tk.Tk):
         if native_running:
             release_native_button()
         # Cancel scheduled callbacks before Tcl commands are destroyed.
+        # Tk's own timers (e.g. an animated ttk.Progressbar) hold Tcl-list scripts
+        # that tkinter's after_cancel cannot take apart, so those are cancelled in Tcl.
         for callback in self.tk.splitlist(self.tk.call("after", "info")):
-            self.after_cancel(callback)
+            try:
+                self.after_cancel(callback)
+            except (TypeError, tk.TclError):
+                self.tk.call("after", "cancel", callback)
         super().destroy()
         if self._native_icons:
             self._native_icons.close()
@@ -3603,6 +3766,7 @@ def main(argv=None):
             return 2
         parser.error(str(error))
     app = RefreshGui()
+    app.finish_update_handover()
     app.schedule_update_check()  # here, not in __init__: tests that build the window never reach the network
     app.mainloop()
     return 0

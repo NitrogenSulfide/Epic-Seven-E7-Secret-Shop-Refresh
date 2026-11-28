@@ -613,6 +613,190 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertEqual(app.about_window.update_check.cget('text'), 'Verificar novas versões ao iniciar')
             app.about_window.close()
 
+    # One-click update (e7_update_install); downloads and the new copy are fakes.
+
+    SIGNED = [{'name': 'E7ShopRefresh-0.2.9.zip'}, {'name': 'E7ShopRefresh-0.2.9.zip.minisig'}]
+
+    def offer(self, app, assets=SIGNED):
+        self.github.answers.append(ok(release(assets=assets)))
+        app._start_update_check()
+        self.finish_check()
+        self.assertTrue(self.shown())
+        return app._update_result
+
+    def choose(self, app, choice, one_click=True):
+        modes = []
+
+        def answer(dialog):
+            modes.append('install' if dialog.install_button is not None else
+                         'source' if dialog.copy_button is not None else 'page')
+            dialog.choice = choice
+            dialog.destroy()
+        with patch.object(app, 'wait_window', answer), \
+                patch.object(gui.update_install, 'one_click_supported', lambda _frozen: one_click):
+            app.update_button.invoke()
+        return modes[0]
+
+    def pump(self, until, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not until() and time.monotonic() < deadline:
+            self.app.update()
+            time.sleep(0.01)
+        self.assertTrue(until(), 'timed out')
+
+    def test_dialog_offers_update_now_only_for_signed_releases_in_the_packaged_app(self):
+        with self.window() as app:
+            self.assertTrue(self.offer(app).installable)
+            self.assertEqual(self.choose(app, None), 'install')
+            self.assertEqual(self.choose(app, None, one_click=False), 'source')
+        with self.window() as app:
+            self.assertFalse(self.offer(app, assets=[{'name': 'E7ShopRefresh-0.2.9.zip'}]).installable)
+            self.assertEqual(self.choose(app, None), 'page')
+
+    def test_install_and_source_dialog_buttons(self):
+        from e7_about import UpdateDialog
+        with self.window():
+            dialog = UpdateDialog(self.app, '0.2.9', '0.2.8', scale=lambda v: v, mode='install')
+            self.assertEqual([b.cget('text') for b in (dialog.later_button, dialog.skip_button, dialog.open_button,
+                                                       dialog.install_button)],
+                             ['Later', 'Skip this version', "What's new", 'Update now'])
+            dialog.event_generate('<Return>')
+            self.assertEqual(dialog.choice, 'install')
+            dialog = UpdateDialog(self.app, '0.2.9', '0.2.8', scale=lambda v: v, mode='source')
+            self.assertEqual(dialog.command_entry.get(), 'git pull --ff-only')
+            dialog.copy_button.invoke()
+            self.assertEqual(self.app.clipboard_get(), 'git pull --ff-only')
+            self.assertEqual(dialog.copy_button.cget('text'), 'Copied')
+            dialog.destroy()
+
+    def fake_new_copy(self, acknowledge=True, exit_code=None):
+        """A launch() stand-in: the 'new copy' confirms through the real handover file."""
+        launched = []
+
+        class Process:
+            def poll(self):
+                return exit_code
+
+        def launch(installed, token, **_kwargs):
+            launched.append((installed, token))
+            if acknowledge:
+                gui.update_install.acknowledge_handover(self.folder, token, installed.folder)
+            return Process()
+        return launch, launched
+
+    def test_update_now_installs_hands_over_and_closes_this_copy(self):
+        with self.window() as app:
+            self.offer(app)
+            new = self.folder / 'E7 Secret Shop Refresh 0.2.9'
+            new.mkdir()
+            installed = gui.update_install.Installed(new, '0.2.9')
+            prepared = []
+
+            def prepare(version, current, work, **kwargs):
+                prepared.append((version, current, work, kwargs['user_agent']))
+                kwargs['progress']('download', 5_000_000, 10_000_000)
+                return installed
+            launch, launched = self.fake_new_copy()
+            closed = []
+            with patch.object(gui.update_install, 'prepare', prepare), \
+                    patch.object(gui.update_install, 'launch', launch), \
+                    patch.object(app, 'destroy', lambda: closed.append(True)):
+                self.choose(app, 'install')
+                self.pump(lambda: closed)
+            self.assertEqual(prepared, [('0.2.9', gui.PROJECT_DIR, self.folder / 'updates', 'E7-Secret-Shop-Refresh/0.2.8')])
+            self.assertEqual(launched[0][0], installed)
+            record = json.loads((self.folder / gui.update_install.HANDOVER_FILE).read_text())
+            self.assertEqual((record['from_version'], record['version'], record['started']), ('0.2.8', '0.2.9', True))
+            self.assertIn(f'Version 0.2.9 unpacked into {new}', [str(v) for v in self.activity()])
+            self.assertIsNone(app._update_install)
+
+    def test_progress_shows_megabytes(self):
+        with self.window(language='pt_BR') as app:
+            self.offer(app)
+            seen = []
+            with patch.object(gui.update_install, 'prepare', lambda *a, **k: (
+                    k['progress']('download', 12_345_678, 50_000_000), time.sleep(0.3),
+                    (_ for _ in ()).throw(gui.update_install.Cancelled()))), \
+                    patch.object(gui.UpdateProgressDialog, 'set_stage',
+                                 lambda dialog, text, fraction=None, **_k: seen.append((text, fraction))):
+                self.choose(app, 'install')
+                self.pump(lambda: app._update_install is None)
+            self.assertIn(('Baixando a versão 0.2.9: 12,3 de 50,0 MB', 12_345_678 / 50_000_000), seen)
+            self.assertIn('Atualização cancelada; nada foi instalado.', [str(v) for v in self.activity()])
+
+    def test_failed_download_offers_the_release_page(self):
+        with self.window() as app:
+            self.offer(app)
+            asked = []
+
+            def prepare(*_args, **_kwargs):
+                raise gui.update_install.UpdateError('signature', 'file signature is invalid')
+            with patch.object(gui.update_install, 'prepare', prepare), \
+                    patch.object(gui.messagebox, 'askyesno', lambda title, text, **_k: asked.append(text) or True):
+                self.choose(app, 'install')
+                self.pump(lambda: asked)
+            self.assertIn("The download's signature did not check out, so nothing was installed.", asked[0])
+            self.assertIn('You are still on version 0.2.8.', asked[0])
+            self.assertEqual(self.opened, [PAGE])
+            self.assertTrue(app.winfo_exists())
+
+    def test_new_copy_that_does_not_start_brings_this_one_back(self):
+        with self.window() as app:
+            self.offer(app)
+            new = self.folder / 'E7 Secret Shop Refresh 0.2.9'
+            new.mkdir()
+            launch, _launched = self.fake_new_copy(acknowledge=False, exit_code=1)
+            asked, closed = [], []
+            with patch.object(gui.update_install, 'prepare', lambda *a, **k: gui.update_install.Installed(new, '0.2.9')), \
+                    patch.object(gui.update_install, 'launch', launch), \
+                    patch.object(app, 'destroy', lambda: closed.append(True)), \
+                    patch.object(gui.messagebox, 'askyesno', lambda title, text, **_k: asked.append(text) or False):
+                self.choose(app, 'install')
+                self.pump(lambda: asked)
+            self.assertIn(f'Version 0.2.9 was installed in {new} but did not start.', asked[0])
+            self.assertEqual(closed, [])
+            self.assertEqual(self.opened, [])
+            self.assertIsNone(app._update_install)
+
+    def test_update_waits_for_a_running_session(self):
+        with self.window() as app:
+            self.offer(app)
+
+            class Running:
+                def poll(self):
+                    return None
+            told = []
+            with patch.object(app, 'process', Running()), \
+                    patch.object(gui.update_install, 'prepare', lambda *a, **k: self.fail('download started')), \
+                    patch.object(gui.messagebox, 'showinfo', lambda title, text, **_k: told.append(text)):
+                self.choose(app, 'install')
+            self.assertEqual(told, ['Stop the session before updating.'])
+            self.assertIsNone(app._update_install)
+
+    def test_the_new_copy_confirms_and_logs_where_the_old_one_is(self):
+        with self.window() as app:
+            old = self.folder / 'E7 Secret Shop Refresh 0.2.7'
+            installed = gui.update_install.Installed(gui.PROJECT_DIR, '0.2.8')
+            token = gui.update_install.write_handover(self.folder, from_version='0.2.7', from_folder=old,
+                                                      installed=installed)
+            with patch.dict(os.environ, {gui.update_install.TOKEN_VARIABLE: token}), \
+                    patch.object(gui.update_install, 'retarget_shortcuts', lambda *_a: self.fail('source run')):
+                app.finish_update_handover()
+                self.assertNotIn(gui.update_install.TOKEN_VARIABLE, os.environ)
+                self.pump(lambda: gui.update_install.handover_started(self.folder, token))
+            self.assertIn(f'Updated from version 0.2.7 to 0.2.8. Version 0.2.7 is still in {old} if you need to go back.',
+                          [str(v) for v in self.activity()])
+
+    def test_a_normal_start_ignores_an_old_handover(self):
+        with self.window() as app:
+            token = gui.update_install.write_handover(
+                self.folder, from_version='0.2.7', from_folder=self.folder,
+                installed=gui.update_install.Installed(gui.PROJECT_DIR, '0.2.8'))
+            with patch.dict(os.environ, {gui.update_install.TOKEN_VARIABLE: ''}):
+                app.finish_update_handover()
+                app.update()
+            self.assertFalse(gui.update_install.handover_started(self.folder, token))
+
 
 if __name__ == '__main__':
     unittest.main()

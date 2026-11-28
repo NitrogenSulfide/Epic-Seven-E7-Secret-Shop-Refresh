@@ -51,6 +51,7 @@ class CheckResult:
     latest: str = ''     # e.g. '0.2.9'
     url: str = ''        # release page to open in the browser
     skipped: bool = False  # the player chose "Skip this version" for latest
+    installable: bool = False  # the release has a signed player zip (one-click update)
 
 
 def parse_version(text):
@@ -106,6 +107,8 @@ def clean_state(state):
         # ASCII only: http.client cannot send anything else, and a bad saved tag would fail every check.
         if isinstance(etag, str) and 0 < len(etag) <= 200 and etag.isascii() and etag.isprintable():
             cleaned['etag'] = etag
+        if state.get('installable') is True:
+            cleaned['installable'] = True
     skipped = state.get('skipped')
     if isinstance(skipped, str) and parse_tag('v' + skipped):
         cleaned['skipped'] = skipped
@@ -169,7 +172,8 @@ def _result(state, current):
     is_newer = newer > numbers or (rc and newer == numbers)
     # The link is built from the checked version number, never taken from the answer.
     return CheckResult('newer' if is_newer else 'current', latest, release_url(latest),
-                       skipped=is_newer and state.get('skipped') == latest)
+                       skipped=is_newer and state.get('skipped') == latest,
+                       installable=is_newer and state.get('installable') is True)
 
 
 def cached_result(current, state):
@@ -202,6 +206,13 @@ def _backoff(headers, now):
     if wait is None:
         wait = FAILURE_RETRY
     return min(max(wait, MIN_BACKOFF), MAX_BACKOFF)
+
+
+def _has_signed_package(assets, version):
+    """Both the player zip and its signature are attached (names only; the download checks the rest)."""
+    names = {asset.get('name') for asset in assets if isinstance(asset, dict)} if isinstance(assets, list) else set()
+    package = f'E7ShopRefresh-{version}.zip'
+    return package in names and package + '.minisig' in names
 
 
 def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
@@ -259,6 +270,9 @@ def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
     latest = version_text(numbers)
     new.update(checked_at=now, retry_after=0.0, latest=latest)
     new.pop('etag', None)
+    new.pop('installable', None)
+    if _has_signed_package(release.get('assets'), latest):
+        new['installable'] = True
     etag = answer.headers.get('etag')
     if etag:
         new['etag'] = etag
