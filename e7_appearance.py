@@ -53,6 +53,31 @@ def bug_icon(master, size):
     return ImageTk.PhotoImage(image.resize((size,size), Image.Resampling.LANCZOS), master=master)
 
 
+def update_icon(master, size, color='#ffffff'):
+    """Two arrows chasing each other round a circle: the classic "update" sign."""
+    if Image is None:
+        return None
+    import math
+    s = size * 4
+    image = Image.new('RGBA', (s, s))
+    draw = ImageDraw.Draw(image)
+    width = max(2, round(s * .11))
+    box = (s*.16, s*.16, s*.84, s*.84)
+    radius = s * .34
+    centre = s * .5
+    for start, end in ((200, 335), (20, 155)):  # degrees, clockwise from 3 o'clock (PIL's arcs)
+        draw.arc(box, start, end, fill=color, width=width)
+        a = math.radians(end)
+        tip_x, tip_y = centre + radius * math.cos(a), centre + radius * math.sin(a)
+        heading = a + math.pi / 2  # clockwise tangent
+        head = s * .2
+        back = (tip_x - head * .55 * math.cos(heading), tip_y - head * .55 * math.sin(heading))
+        side = (math.cos(a) * head * .5, math.sin(a) * head * .5)
+        draw.polygon([(tip_x + head * .45 * math.cos(heading), tip_y + head * .45 * math.sin(heading)),
+                      (back[0] + side[0], back[1] + side[1]), (back[0] - side[0], back[1] - side[1])], fill=color)
+    return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=master)
+
+
 def coffee_icon(master, size):
     if Image is None:
         return None

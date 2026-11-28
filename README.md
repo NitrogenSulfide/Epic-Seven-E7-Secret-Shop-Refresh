@@ -55,11 +55,12 @@ window, or click **Stop Session**.
 
 ## What it looks like
 
-The main window in v0.2.8 (dark theme), ready to start a Background run.
-Settings sit on the left and save themselves; the current session, activity log
-and run history are on the right. A light theme is one click away.
+A real Background run on STOVE in v0.2.9 (dark theme). With a 150-skystone and
+1,000,000-gold budget, it stopped at the Gold limit (832,000 gold spent)
+with 147 skystones used, after 3 Covenant and 1 Mystic buys. Settings sit on the left and save themselves; the current session,
+activity log and run history are on the right. A light theme is one click away.
 
-<img src="docs/media/v0.2.8-main-window.png" alt="v0.2.8 main window in the dark theme, ready to start a Background run" width="800">
+<img src="docs/media/v0.2.9-gold-limit-run.png" alt="v0.2.9 main window after a real Background run that stopped at the Gold limit: 147 of 150 skystones and 832,000 gold spent, 3 Covenant and 1 Mystic buys" width="800">
 
 The globe button in the header switches the app to Brazilian Portuguese (PT-BR):
 
@@ -132,7 +133,7 @@ hasn't been live-tested yet.
   anything unexpected rather than guessing. See
   [regression coverage](docs/AUTOMATION-REGRESSIONS.md).
 
-**Updating:** from 0.2.9 on, use the **⬆ v…** button described below. From 0.2.8
+**Updating:** from 0.2.9 on, use the **Update · v…** button described below. From 0.2.8
 or older, extract the new release into a fresh folder and run it. From
 0.2.8, settings and session history live in your user folder
 (`%LOCALAPPDATA%\E7 Secret Shop Refresh` on Windows,
@@ -149,7 +150,7 @@ new one before the first start; they are then moved over automatically. Set
 `E7_DATA_DIR` to use a different folder.
 
 At startup, at most once a day, the app asks GitHub for the latest release
-number. When a newer version exists, a **⬆ v…** button appears in the window
+number. When a newer version exists, a **Update · v…** button appears in the window
 header. Click it and choose **Update now**: the app downloads the new release
 from GitHub, checks its signature, unpacks it into a new
 `E7 Secret Shop Refresh <version>` folder next to the current one, moves your

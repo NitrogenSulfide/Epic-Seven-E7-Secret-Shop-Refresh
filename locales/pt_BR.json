@@ -16,7 +16,7 @@
   "about.title": "Sobre e créditos",
   "about.upstream_project": "Projeto original",
   "about.welcome_title": "Boas-vindas · Sobre e créditos",
-  "update.button": "⬆ v{version}",
+  "update.button": "Atualizar · v{version}",
   "update.button_hint": "A versão {version} está disponível.",
   "update.title": "Nova versão disponível",
   "update.prompt": "A versão {latest} está disponível (você tem a {current}). Abrir a página da versão no navegador?",

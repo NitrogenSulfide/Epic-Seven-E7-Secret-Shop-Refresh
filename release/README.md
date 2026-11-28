@@ -1,6 +1,6 @@
 # E7 Shop Refresh — NitrogenSulfide (Blue Natto)
 
-Version **0.2.9** adds one-click updates: when a newer release is out, a **⬆ v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
+Version **0.2.9** adds one-click updates: when a newer release is out, a **Update · v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
 
 Version **0.2.8** moves settings and session history into your user folder, with a first-start prompt to import from 0.2.7 or older. It adds an optional Gold budget and a Brazilian Portuguese (PT-BR) translation by Gabriel (Fish7w7), plus a language button in the window header. Skystone and Gold budgets are now plain number boxes instead of presets and a slider. This release also fixes a Python error that could happen when restarting the app twice in a row.
 
@@ -100,7 +100,7 @@ Desktop or in Downloads) and offers to import its settings and history; the old
 folder is only read. **Settings › Advanced** can import later. Private
 recognition captures and diagnostic logs still stay under `runtime`; back those
 up before removing the extracted folder. Later releases install with one click
-from the **⬆ v…** button (at most one check a day; turn it off in About & Credits).
+from the **Update · v…** button (at most one check a day; turn it off in About & Credits).
 
 GUI source is supplied beside the EXE, and matching engine source is in `runtime`.
 See [BUILDING.md](BUILDING.md), [ENGINE.md](ENGINE.md) and [UPSTREAM.md](UPSTREAM.md).

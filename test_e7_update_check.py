@@ -420,7 +420,7 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertTrue(app._start_update_check())
             self.finish_check()
             self.assertTrue(self.shown())
-            self.assertEqual(app.update_button.cget('text'), '⬆ v0.2.9')
+            self.assertEqual(app.update_button.cget('text'), 'Update · v0.2.9')
             self.assertEqual(app.update_hint.text(), 'Version 0.2.9 is available.')
             self.assertEqual(sum('A newer version is available: v0.2.9' in str(v) for v in self.activity()), 1)
             self.assertEqual(json.loads((self.folder / uc.STATE_FILE).read_text())['latest'], '0.2.9')
@@ -481,7 +481,7 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertFalse(self.shown())
             app._start_update_check()
             self.finish_check()
-            self.assertEqual(app.update_button.cget('text'), '⬆ v0.2.10')
+            self.assertEqual(app.update_button.cget('text'), 'Update · v0.2.10')
 
     def test_opt_out_in_about_dialog_persists_and_hides_button(self):
         with self.window(FakeGitHub(ok())) as app:

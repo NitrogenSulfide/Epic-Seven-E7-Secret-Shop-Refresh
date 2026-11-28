@@ -27,7 +27,7 @@ from e7_engine_protocol import MAX_BUDGET, MAX_GOLD_CAP, RunSettings, validate_s
 from e7_history import history_mode, read_sessions, export_sessions
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
-from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon
+from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon
 from e7_links import PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
@@ -881,6 +881,7 @@ class RefreshGui(tk.Tk):
             style.configure(name, background=active, foreground=fg, bordercolor=border, lightcolor=border, darkcolor=border)
             style.map(name, background=[('active', border)], foreground=[('disabled', muted)])
         style.configure('Coffee.TButton', space=self._dp(10), anchor='w')
+        style.configure('Update.Accent.TButton', space=self._dp(8))
         style.configure('Accent.TButton', background='#2563eb', foreground='#ffffff')
         style.map('Accent.TButton', background=[('disabled', active), ('active', '#1d4ed8')], foreground=[('disabled', muted), ('!disabled', '#ffffff')])
         style.map('Large.TCheckbutton', foreground=[('disabled', muted)], background=[('active', bg)])
@@ -1512,7 +1513,9 @@ class RefreshGui(tk.Tk):
             command=lambda: webbrowser.open('https://ko-fi.com/bluenatto'), cursor='hand2', takefocus=True)
         self.coffee_button.pack(side='left', padx=(0, dp(8)))
         # Shown only when GitHub has a newer release; a click asks before opening its page.
-        self.update_button = ttk.Button(header_actions, style='Accent.TButton', padding=(dp(10), dp(6)),
+        self.update_image = update_icon(self, dp(20))
+        self.update_button = ttk.Button(header_actions, style='Update.Accent.TButton', padding=(dp(10), dp(6), dp(14), dp(6)),
+                                        image=self.update_image or '', compound='left',
                                         command=self._show_update_dialog, cursor='hand2', takefocus=True)
         self.update_hint = ThemeHint(self.update_button, lambda: t('update.button_hint',
             version=self._update_result.latest if self._update_result else ''))

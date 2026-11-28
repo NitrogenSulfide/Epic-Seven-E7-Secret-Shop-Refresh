@@ -16,7 +16,7 @@
   "about.title": "About & Credits",
   "about.upstream_project": "Upstream project",
   "about.welcome_title": "Welcome · About & Credits",
-  "update.button": "⬆ v{version}",
+  "update.button": "Update · v{version}",
   "update.button_hint": "Version {version} is available.",
   "update.title": "New version available",
   "update.prompt": "Version {latest} is available (you have {current}). Open the release page in your browser?",
