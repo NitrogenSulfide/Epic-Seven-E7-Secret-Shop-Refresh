@@ -1,5 +1,7 @@
 # E7 Shop Refresh — NitrogenSulfide (Blue Natto)
 
+Version **0.2.9** adds one-click updates: when a newer release is out, a **⬆ v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
+
 Version **0.2.8** moves settings and session history into your user folder, with a first-start prompt to import from 0.2.7 or older. It adds an optional Gold budget and a Brazilian Portuguese (PT-BR) translation by Gabriel (Fish7w7), plus a language button in the window header. Skystone and Gold budgets are now plain number boxes instead of presets and a slider. This release also fixes a Python error that could happen when restarting the app twice in a row.
 
 Version **0.2.7** reworks the settings panel (control-mode cards, a budget slider,
@@ -26,7 +28,7 @@ are faster (about 5–6.5 seconds per refresh on Steam at 2560 × 1440, down fro
 8.5). It also includes the 0.1.4 trial changes: the global Stop key, optional
 Friendship Points purchases, remaining-time estimates, BlueStacks fixes and warm
 display tint handling. See CHANGELOG.txt or About & Credits → Release notes.
-Players need only **E7ShopRefresh-0.2.8.zip**; extract it into a fresh folder.
+Players need only **E7ShopRefresh-0.2.9.zip**; extract it into a fresh folder.
 New settings start in Background mode. Your existing saved mode is preserved; the
 app offers a one-click switch when another mode suits the game it finds.
 
@@ -97,7 +99,8 @@ older, the first start finds the previous version (beside this folder, on the
 Desktop or in Downloads) and offers to import its settings and history; the old
 folder is only read. **Settings › Advanced** can import later. Private
 recognition captures and diagnostic logs still stay under `runtime`; back those
-up before removing the extracted folder. No updater exists.
+up before removing the extracted folder. Later releases install with one click
+from the **⬆ v…** button (at most one check a day; turn it off in About & Credits).
 
 GUI source is supplied beside the EXE, and matching engine source is in `runtime`.
 See [BUILDING.md](BUILDING.md), [ENGINE.md](ENGINE.md) and [UPSTREAM.md](UPSTREAM.md).

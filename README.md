@@ -16,7 +16,7 @@ players, based on Solunium's GPL-3.0 engine. Feedback and bug reports are welcom
 
 ## EZ Mode · download, extract, start
 
-**[Download the Windows app — v0.2.8](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.8/E7ShopRefresh-0.2.8.zip)**
+**[Download the Windows app — v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.9/E7ShopRefresh-0.2.9.zip)**
 
 > **Ban risk:** This is unofficial automation. [Smilegate's terms](https://common.game.onstove.com/terms/index?gameType=MOBILE&langCode=en&termsType=1) prohibit unauthorized scripts and macros. Account penalties, including bans, are possible; use at your own risk.
 
@@ -35,7 +35,7 @@ players, based on Solunium's GPL-3.0 engine. Feedback and bug reports are welcom
 window, or click **Stop Session**.
 
 **[Detailed setup / troubleshooting](release/SETUP.md)** ·
-**[What's new in v0.2.8](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.8)**
+**[What's new in v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.9)**
 
 **Tips for a smooth run**
 
@@ -132,7 +132,8 @@ hasn't been live-tested yet.
   anything unexpected rather than guessing. See
   [regression coverage](docs/AUTOMATION-REGRESSIONS.md).
 
-**Updating:** extract the new release into a fresh folder and run it. From
+**Updating:** from 0.2.9 on, use the **⬆ v…** button described below. From 0.2.8
+or older, extract the new release into a fresh folder and run it. From
 0.2.8, settings and session history live in your user folder
 (`%LOCALAPPDATA%\E7 Secret Shop Refresh` on Windows,
 `~/.local/share/e7-shop-refresh` on Linux), so they carry over by themselves.
@@ -163,7 +164,7 @@ new versions on startup** in About & Credits, or set `E7_NO_UPDATE_CHECK=1`.
 
 ## Source and credits
 
-**E7Source-0.2.8.zip** on the release page has the source and rebuild steps. See
+**E7Source-0.2.9.zip** on the release page has the source and rebuild steps. See
 [build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
 
 Software is GPL-3.0; see [LICENSE](LICENSE), [CREDITS.txt](CREDITS.txt) and

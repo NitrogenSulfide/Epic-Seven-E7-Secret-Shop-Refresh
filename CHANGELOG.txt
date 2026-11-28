@@ -1,3 +1,21 @@
+0.2.9 (beta) · One-click updates
+
+• One-click updates. At most once a day, a few seconds after start, the app
+  asks GitHub for the latest release number. When a newer version exists, a
+  "⬆ v…" button appears in the window header. Choose Update now and the app
+  downloads the new release, checks its signature, unpacks it into a new
+  "E7 Secret Shop Refresh <version>" folder next to the current one, moves
+  your Desktop and Start-menu shortcuts to it and restarts into it. Settings
+  and history carry over. The old folder stays as it was, so you can go back
+  by opening its E7 Secret Shop Refresh.exe. Updates never start during a
+  session, and a download whose signature does not check out is thrown away.
+  You can also open the release notes, skip a version, or ask again later.
+  Turn the check off in About & Credits, or set E7_NO_UPDATE_CHECK=1.
+• This is the first version with the update button: from 0.2.8 or older,
+  download 0.2.9 by hand once. Later versions are one click, and you can skip
+  straight from any version to the latest.
+• Dark Windows title bars in the dark theme.
+
 0.2.8 (beta) · User data folder, Gold budget, and Brazilian Portuguese
 
 • Settings and session history now live in your user folder, not inside the
