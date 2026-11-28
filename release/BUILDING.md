@@ -58,3 +58,17 @@ The maintainer tool is `tools/e7_release_sign.py` (Windows):
 the `.minisig` in `SHA256SUMS.txt`; upload it to the release together with the
 zip. A forked build should run `keygen` and put its own public key in
 `e7_update_install.PUBLIC_KEY`.
+
+Players update straight from their version to the latest release, skipping the
+ones in between, so every release must keep accepting what any older one-click
+version (0.2.9 on) hands it:
+
+- the asset names `E7ShopRefresh-<v>.zip` and `.minisig`, the trusted comment,
+  and the same release key (a new key strands older copies on a manual update);
+- `update-handover.json` and `E7_UPDATE_TOKEN`: the new copy reads what the
+  old one wrote; only add fields;
+- the settings and history files in the per-user data folder.
+
+Versions before 0.2.9 have no one-click update; those players download 0.2.9 or
+later once by hand, and the import prompt brings their settings over.
+Before changing any of this, rehearse with `tools/e7_update_rehearsal.ps1`.

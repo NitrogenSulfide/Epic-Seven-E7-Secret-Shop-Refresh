@@ -57,6 +57,7 @@ $mapping = [ordered]@{
     'e7_import_dialog.py' = 'e7_import_dialog.py'
     'e7_update_check.py' = 'e7_update_check.py'
     'e7_update_install.py' = 'e7_update_install.py'
+    'e7_titlebar.py' = 'e7_titlebar.py'
     'e7_signature.py' = 'e7_signature.py'
     'engine-location.example.ini' = 'engine-location.example.ini'
     'LICENSE' = 'LICENSE'

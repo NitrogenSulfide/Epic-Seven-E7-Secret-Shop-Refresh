@@ -30,6 +30,7 @@ from e7_session_estimate import SessionEstimate
 from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon
 from e7_links import PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
+from e7_titlebar import all_toplevels, use_dark_title_bar
 from e7_update_check import (CheckResult, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
                              check as check_for_update, disabled_by_environment as update_check_disabled,
                              load_state as load_update_state, save_state as save_update_state)
@@ -843,8 +844,22 @@ class RefreshGui(tk.Tk):
         style.configure('Start.Accent.TButton', font=self.heading_font, padding=(self._dp(10), self._dp(12)))
         style.configure('Stop.TButton', padding=(self._dp(8), self._dp(12)))
 
+    def _match_title_bars(self):
+        dark = self.dark_mode.get()
+        for window in all_toplevels(self):
+            use_dark_title_bar(window, dark)
+
+    def _title_bar_on_map(self, event):
+        if event.widget.winfo_toplevel() is event.widget:  # a dialog opening; its Windows frame now exists
+            use_dark_title_bar(event.widget, self.dark_mode.get())
+
     def _apply_theme(self):
         dark = self.dark_mode.get()
+        if not getattr(self, '_title_bars_bound', False):
+            self.bind_class('Toplevel', '<Map>', self._title_bar_on_map, add='+')
+            self.bind('<Map>', self._title_bar_on_map, add='+')  # the main window (its children are filtered out)
+            self._title_bars_bound = True
+        self.after_idle(self._match_title_bars)
         bg, field, fg, muted, border, active = (
             ('#111827', '#1e293b', '#e2e8f0', '#94a3b8', '#475569', '#334155') if dark else
             ('#f3f5f8', '#ffffff', '#1e293b', '#64748b', '#cbd5e1', '#e2e8f0'))
