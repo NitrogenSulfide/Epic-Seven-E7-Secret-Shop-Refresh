@@ -100,12 +100,15 @@ class EngineLocationTests(unittest.TestCase):
             def __init__(self):
                 observed.append(gui.APP_DIR)
 
+            def schedule_update_check(self):
+                observed.append("update check")
+
             def mainloop(self):
                 observed.append("mainloop")
 
         with patch.object(gui, "RefreshGui", FakeGui):
             self.assertEqual(gui.main(["--engine-dir", str(folder)]), 0)
-        self.assertEqual(observed, [folder, "mainloop"])
+        self.assertEqual(observed, [folder, "update check", "mainloop"])
 
     def test_invalid_cli_aborts_before_gui_or_device_scan(self):
         with patch.object(gui, "RefreshGui") as window, contextlib.redirect_stderr(io.StringIO()) as output:

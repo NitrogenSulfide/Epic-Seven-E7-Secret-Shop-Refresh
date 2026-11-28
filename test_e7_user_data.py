@@ -889,6 +889,9 @@ class GuiWiringTests(unittest.TestCase):
                 if observed is not None:
                     observed.append(list(gui.DATA_EVENTS))
 
+            def schedule_update_check(self):
+                pass
+
             def mainloop(self):
                 pass
 
@@ -1062,6 +1065,9 @@ class GuiWiringTests(unittest.TestCase):
         class FakeGui:
             def __init__(self):
                 observed.append((gui.CONFIG_FILE, gui.HISTORY_FILE, list(gui.DATA_EVENTS)))
+
+            def schedule_update_check(self):
+                pass
 
             def mainloop(self):
                 pass

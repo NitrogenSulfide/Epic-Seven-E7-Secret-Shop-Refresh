@@ -1,8 +1,8 @@
 """Tell the player when GitHub has a newer release. Never downloads or installs anything.
 
 check() asks GitHub's "latest release" API (drafts and prereleases excluded) at
-most once a day and compares its tag with VERSION. Only the tag and the release
-page link are used; the link must point at this project's release pages. Any
+most once a day and compares its tag with VERSION. Only the tag is used;
+the release page link is built from its version number. Any
 network or format problem is quiet: the caller gets status 'unreachable' and
 shows nothing unless the player pressed "Check now".
 
@@ -10,6 +10,7 @@ check() takes the saved state and returns the new state; it never touches Tk
 or files, so the GUI runs it on a worker thread and saves the state itself.
 """
 from dataclasses import dataclass
+import datetime
 import email.utils
 import http.client
 import json
@@ -20,11 +21,10 @@ import time
 import urllib.error
 import urllib.request
 
-from e7_links import REPOSITORY, release_url
+from e7_links import release_url
 
 API_URL = 'https://api.github.com/repos/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/latest'
 API_PREFIX = 'https://api.github.com/'
-RELEASE_PAGE_PREFIX = REPOSITORY + '/releases/'
 STATE_FILE = 'update-check.json'
 DISABLE_VARIABLE = 'E7_NO_UPDATE_CHECK'
 CHECK_INTERVAL = 24 * 3600       # automatic checks: at most once a day
@@ -82,21 +82,29 @@ def automatic_check_supported(current):
     return parsed is not None and not parsed[1]
 
 
-def _number(value, default=0.0):
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else default
+def _timestamp(value):
+    """A saved time in seconds; anything odd (text, NaN, a 400-digit number) becomes 0."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return 0.0
+    try:
+        value = float(value)
+    except OverflowError:
+        return 0.0
+    return value if 0 <= value <= 1e11 else 0.0
 
 
 def clean_state(state):
     """Keep only well-formed fields of a saved state; a damaged file becomes an empty state."""
     state = state if isinstance(state, dict) else {}
-    cleaned = {'checked_at': _number(state.get('checked_at')), 'retry_after': _number(state.get('retry_after'))}
+    cleaned = {'checked_at': _timestamp(state.get('checked_at')), 'retry_after': _timestamp(state.get('retry_after'))}
+    if state.get('rate_limited') is True and cleaned['retry_after']:
+        cleaned['rate_limited'] = True  # the wait came from GitHub, so Check now honours it too
     latest = state.get('latest')
     if isinstance(latest, str) and parse_tag('v' + latest):
         cleaned['latest'] = latest
-        url = state.get('url')
-        cleaned['url'] = url if isinstance(url, str) and _valid_release_page(url) else release_url(latest)
         etag = state.get('etag')
-        if isinstance(etag, str) and 0 < len(etag) <= 200 and etag.isprintable():
+        # ASCII only: http.client cannot send anything else, and a bad saved tag would fail every check.
+        if isinstance(etag, str) and 0 < len(etag) <= 200 and etag.isascii() and etag.isprintable():
             cleaned['etag'] = etag
     skipped = state.get('skipped')
     if isinstance(skipped, str) and parse_tag('v' + skipped):
@@ -109,7 +117,7 @@ def load_state(folder):
         return clean_state({})
     try:
         return clean_state(json.loads((Path(folder) / STATE_FILE).read_text(encoding='utf-8')))
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError, OverflowError):
         return clean_state({})
 
 
@@ -118,15 +126,13 @@ def save_state(folder, state):
     if folder is None:
         return
     target = Path(folder) / STATE_FILE
-    temp = target.with_suffix('.json.tmp')
-    temp.write_text(json.dumps(clean_state(state), indent=2, sort_keys=True), encoding='utf-8')
-    temp.replace(target)
-
-
-def _valid_release_page(url):
-    # Exactly this project's release pages over HTTPS; no other host, no query or fragment.
-    return (url.startswith(RELEASE_PAGE_PREFIX) and len(url) <= 300 and url.isascii() and url.isprintable()
-            and not any(char in url for char in '?#\\ ') and '..' not in url)
+    temp = target.with_name(f'{STATE_FILE}.{os.getpid()}.tmp')  # two open copies never share a temp file
+    try:
+        temp.write_text(json.dumps(clean_state(state), indent=2, sort_keys=True), encoding='utf-8')
+        temp.replace(target)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 class _ApiOnlyRedirects(urllib.request.HTTPRedirectHandler):
@@ -161,7 +167,8 @@ def _result(state, current):
     newer = parse_tag('v' + latest)
     # A final release is newer than an -rc of the same version.
     is_newer = newer > numbers or (rc and newer == numbers)
-    return CheckResult('newer' if is_newer else 'current', latest, state['url'],
+    # The link is built from the checked version number, never taken from the answer.
+    return CheckResult('newer' if is_newer else 'current', latest, release_url(latest),
                        skipped=is_newer and state.get('skipped') == latest)
 
 
@@ -174,18 +181,24 @@ def cached_result(current, state):
 
 def _backoff(headers, now):
     """Seconds to wait from a 403/429 answer's Retry-After or X-RateLimit-Reset, within limits."""
+    def seconds(text):  # plain ASCII digits of a sane length only ('²'.isdigit() is True)
+        return int(text) if text.isascii() and text.isdigit() and len(text) <= 12 else None
+
     wait = None
     retry = (headers.get('retry-after') or '').strip()
-    if retry.isdigit():
-        wait = int(retry)
+    if seconds(retry) is not None:
+        wait = seconds(retry)
     elif retry:
         try:
-            wait = email.utils.parsedate_to_datetime(retry).timestamp() - now
-        except (TypeError, ValueError, IndexError, OverflowError):
+            when = email.utils.parsedate_to_datetime(retry)
+            if when.tzinfo is None:  # "-0000" or no zone: HTTP dates are UTC
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            wait = when.timestamp() - now
+        except (TypeError, ValueError, IndexError, OverflowError, OSError):
             wait = None
-    reset = (headers.get('x-ratelimit-reset') or '').strip()
-    if wait is None and reset.isdigit() and (headers.get('x-ratelimit-remaining') or '').strip() == '0':
-        wait = int(reset) - now
+    reset = seconds((headers.get('x-ratelimit-reset') or '').strip())
+    if wait is None and reset is not None and (headers.get('x-ratelimit-remaining') or '').strip() == '0':
+        wait = reset - now
     if wait is None:
         wait = FAILURE_RETRY
     return min(max(wait, MIN_BACKOFF), MAX_BACKOFF)
@@ -194,25 +207,32 @@ def _backoff(headers, now):
 def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
     """Return (CheckResult, new_state). Never raises for network or answer problems.
 
-    force (the "Check now" button) ignores the daily limit but not a rate-limit wait.
+    force (the "Check now" button) ignores the daily limit and the hour's wait after a
+    network error, but not a wait that GitHub asked for (403/429).
     """
     now = time.time() if now is None else now
     state = clean_state(state)
     if parse_version(current) is None:
         return CheckResult('unsupported'), state
     # A saved time in the future (the clock was set back) does not postpone checks.
-    if 0 <= state['retry_after'] - now <= MAX_BACKOFF:
-        return (_result(state, current) if not force else CheckResult('unreachable')), state
+    waiting = 0 <= state['retry_after'] - now <= MAX_BACKOFF
+    if waiting and force and state.get('rate_limited'):
+        return CheckResult('unreachable'), state
+    if waiting and not force:
+        return _result(state, current), state
     if not force and 0 <= now - state['checked_at'] < CHECK_INTERVAL:
         return _result(state, current), state
     headers = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
-               'User-Agent': f'E7-Secret-Shop-Refresh/{current}'}
+               'User-Agent': f'E7-Secret-Shop-Refresh/{current.strip()}'}
     if state.get('etag'):
         headers['If-None-Match'] = state['etag']
     new = dict(state)
+    new.pop('rate_limited', None)
 
-    def failed(wait=FAILURE_RETRY):
+    def failed(wait=FAILURE_RETRY, rate_limited=False):
         new['retry_after'] = now + wait
+        if rate_limited:
+            new['rate_limited'] = True
         return CheckResult('unreachable'), new
     try:
         answer = fetch(API_URL, headers, TIMEOUT, MAX_BYTES)
@@ -222,7 +242,7 @@ def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
         new.update(checked_at=now, retry_after=0.0)
         return _result(new, current), new
     if answer.status in (403, 429):
-        return failed(_backoff(answer.headers, now))
+        return failed(_backoff(answer.headers, now), rate_limited=True)
     if answer.status == 404:  # no published release yet
         new = {key: value for key, value in new.items() if key in ('skipped',)}
         new.update(checked_at=now, retry_after=0.0)
@@ -237,9 +257,7 @@ def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
     if numbers is None or release.get('draft') or release.get('prerelease'):
         return failed()
     latest = version_text(numbers)
-    page = release.get('html_url')
-    new.update(checked_at=now, retry_after=0.0, latest=latest,
-               url=page if isinstance(page, str) and _valid_release_page(page) else release_url(latest))
+    new.update(checked_at=now, retry_after=0.0, latest=latest)
     new.pop('etag', None)
     etag = answer.headers.get('etag')
     if etag:

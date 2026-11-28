@@ -555,6 +555,8 @@ class RefreshGui(tk.Tk):
         self.update_state = {}
         self._update_result = None
         self._update_busy = False
+        self._update_skip_at_start = None
+        self._update_manual_waiting = False
         self.adb_hint_dismissed = tk.BooleanVar(value=False)
         self.about_window = None
         self._live_stats_seen = False
@@ -980,20 +982,27 @@ class RefreshGui(tk.Tk):
 
     def schedule_update_check(self):
         """At startup: show what the last check found, then ask GitHub in the background (at most daily)."""
-        self.update_state = load_update_state(DATA_DIR)
         if not self.check_updates.get() or update_check_disabled() or not automatic_check_supported(APP_VERSION):
             return
+        self.update_state = load_update_state(DATA_DIR)
         self._show_update_result(cached_result(APP_VERSION, self.update_state))
         self.after(STARTUP_DELAY_MS, self._start_update_check)
 
     def _start_update_check(self, manual=False):
         """Run one check on a worker thread; the answer comes back through log_queue."""
-        if self._update_busy or getattr(self, '_restart_required', False):
+        if getattr(self, '_restart_required', False):
             return False
+        if self._update_busy:
+            if manual:  # Check now during the startup check: report that check's answer in About
+                self._update_manual_waiting = True
+            return manual
         if not manual and (not self.check_updates.get() or update_check_disabled()):
             return False
+        if manual and not self.update_state:
+            self.update_state = load_update_state(DATA_DIR)  # opted out at startup: nothing loaded yet
         self._update_busy = True
         state = dict(self.update_state)
+        self._update_skip_at_start = state.get('skipped')
 
         def work():
             try:
@@ -1006,12 +1015,14 @@ class RefreshGui(tk.Tk):
 
     def _update_check_finished(self, manual, result, state):
         self._update_busy = False
+        report = manual or self._update_manual_waiting
+        self._update_manual_waiting = False
         state = dict(state)
         state.pop('skipped', None)
         if 'skipped' in self.update_state:  # chosen in this window, possibly while the check ran
             state['skipped'] = self.update_state['skipped']
-        if manual and result.status == 'newer':
-            state.pop('skipped', None)  # asked on purpose: offer it again
+        if manual and result.status == 'newer' and state.get('skipped') == self._update_skip_at_start:
+            state.pop('skipped', None)  # asked on purpose: offer an earlier skip again, not one made meanwhile
         self.update_state = state
         try:
             save_update_state(DATA_DIR, state)
@@ -1021,7 +1032,7 @@ class RefreshGui(tk.Tk):
             result = cached_result(APP_VERSION, state)
         if manual or self.check_updates.get():
             self._show_update_result(result)
-        if manual and self.about_window is not None and self.about_window.winfo_exists():
+        if report and self.about_window is not None and self.about_window.winfo_exists():
             self.about_window.show_update_result(result, APP_VERSION)
 
     def _show_update_result(self, result):

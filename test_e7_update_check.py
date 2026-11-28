@@ -123,17 +123,17 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(result.status, 'unsupported')
         self.assertEqual(github.requests, [])
 
-    def test_link_must_be_one_of_this_projects_release_pages(self):
-        fallback = uc.release_url('0.2.9')
+    def test_link_is_built_from_the_version_never_taken_from_the_answer(self):
+        prefix = 'https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/'
         for url in ('https://evil.example/releases/tag/v0.2.9',
-                    'http://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.9',
-                    'https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh.evil.example/releases/x',
+                    prefix + '%2e%2e/%2e%2e/%2e%2e/attacker/project/releases/tag/v0.2.9',
                     'https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.9',
-                    uc.RELEASE_PAGE_PREFIX + 'tag/v0.2.9?x=1', uc.RELEASE_PAGE_PREFIX + '../../evil',
-                    uc.RELEASE_PAGE_PREFIX + 'tag/v0.2.9 x', 42, None):
+                    prefix + 'tag/v0.2.9?x=1', prefix + '../../evil', 42, None):
             result, state = check('0.2.8', {}, now=NOW, fetch=FakeGitHub(ok(release(url=url))))
-            self.assertEqual(result.url, fallback, url)
-            self.assertEqual(state['url'], fallback)
+            self.assertEqual(result.url, PAGE, url)
+            self.assertNotIn('url', state)
+        saved = uc.clean_state({'latest': '0.2.9', 'url': 'https://evil.example/'})
+        self.assertEqual(uc.cached_result('0.2.8', saved).url, PAGE)
 
     def test_bad_answers_are_quiet_and_retry_in_an_hour(self):
         bodies = [b'not json', b'[]', b'"text"', release('0.2.9'), release('v0.2.9-rc1'), release('latest'),
@@ -213,7 +213,14 @@ class CheckTests(unittest.TestCase):
                  ({'retry-after': str(10 * 24 * 3600)}, uc.MAX_BACKOFF),
                  ({'x-ratelimit-remaining': '0', 'x-ratelimit-reset': str(int(NOW) + 10 ** 9)}, uc.MAX_BACKOFF),
                  ({'retry-after': 'soon'}, uc.FAILURE_RETRY),
-                 ({}, uc.FAILURE_RETRY))
+                 ({}, uc.FAILURE_RETRY),
+                 ({'retry-after': '²'}, uc.FAILURE_RETRY),
+                 ({'retry-after': '9' * 5000}, uc.FAILURE_RETRY),
+                 ({'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '9' * 400}, uc.FAILURE_RETRY),
+                 ({'retry-after': 'Thu, 01 Jan 1601 00:00:00 GMT'}, uc.MIN_BACKOFF),
+                 # "-0000" (no zone) is still UTC, not the player's local time
+                 ({'retry-after': email.utils.formatdate(NOW + 900)}, 900),
+                 ({'retry-after': time.strftime('%a, %d %b %Y %H:%M:%S', time.gmtime(NOW + 900))}, 900))
         for status in (403, 429):
             for headers, wait in cases:
                 with self.subTest(status=status, headers=headers):
@@ -225,6 +232,27 @@ class CheckTests(unittest.TestCase):
                     result, _ = check('0.2.8', state, now=NOW + wait - 2, fetch=github, force=True)
                     self.assertEqual(result.status, 'unreachable')
                     self.assertEqual(len(github.requests), 1)
+
+    def test_check_now_retries_after_a_network_error_without_waiting(self):
+        github = FakeGitHub(OSError('offline'), ok())
+        _, state = check('0.2.8', {}, now=NOW, fetch=github)
+        self.assertNotIn('rate_limited', state)
+        result, _ = check('0.2.8', state, now=NOW + 1, fetch=github)  # automatic: waits the hour
+        self.assertEqual(len(github.requests), 1)
+        result, state = check('0.2.8', state, now=NOW + 2, fetch=github, force=True)
+        self.assertEqual(result.status, 'newer')
+        self.assertEqual(state['retry_after'], 0.0)
+
+    def test_etag_that_cannot_be_sent_is_dropped(self):
+        for etag in ('W/"✓"', '"é"', 'a\nb'):
+            _, state = check('0.2.8', {}, now=NOW, fetch=FakeGitHub(ok(etag=etag)))
+            self.assertNotIn('etag', state, etag)
+        self.assertNotIn('etag', uc.clean_state({'latest': '0.2.9', 'etag': '“x”'}))
+
+    def test_user_agent_has_no_line_breaks(self):
+        github = FakeGitHub(ok())
+        check('0.2.8\n', {}, now=NOW, fetch=github)
+        self.assertEqual(github.requests[0][1]['User-Agent'], 'E7-Secret-Shop-Refresh/0.2.8')
 
     def test_waiting_still_reports_what_was_known(self):
         state = {'latest': '0.2.9', 'checked_at': NOW - 2 * uc.CHECK_INTERVAL, 'retry_after': NOW + 100}
@@ -253,6 +281,10 @@ class StateFileTests(unittest.TestCase):
         uc.save_state(self.folder, state)
         self.assertEqual(uc.load_state(self.folder), state)
         self.assertEqual([p.name for p in self.folder.iterdir()], [uc.STATE_FILE])
+        with patch.object(Path, 'replace', side_effect=PermissionError('locked')):
+            with self.assertRaises(OSError):
+                uc.save_state(self.folder, state)
+        self.assertEqual([p.name for p in self.folder.iterdir()], [uc.STATE_FILE])  # no temp file left
 
     def test_damaged_or_hostile_files_become_empty_state(self):
         empty = uc.clean_state({})
@@ -265,8 +297,16 @@ class StateFileTests(unittest.TestCase):
     def test_saved_fields_are_checked(self):
         state = uc.clean_state({'latest': '0.2.9', 'url': 'https://evil.example/', 'etag': 'x\n' * 300,
                                 'skipped': '../x', 'checked_at': True, 'retry_after': float('nan'), 'extra': 1})
-        self.assertEqual(state, {'latest': '0.2.9', 'url': uc.release_url('0.2.9'), 'checked_at': 0.0,
-                                 'retry_after': 0.0})
+        self.assertEqual(state, {'latest': '0.2.9', 'checked_at': 0.0, 'retry_after': 0.0})
+
+    def test_huge_or_negative_times_are_ignored(self):
+        huge = int('9' * 400)
+        (self.folder / uc.STATE_FILE).write_text(json.dumps({'checked_at': huge, 'retry_after': -5, 'latest': '0.2.9'}),
+                                                 encoding='utf-8')
+        state = uc.load_state(self.folder)
+        self.assertEqual((state['checked_at'], state['retry_after'], state['latest']), (0.0, 0.0, '0.2.9'))
+        self.assertEqual(uc.clean_state({'checked_at': float('inf'), 'retry_after': float('nan')}),
+                         uc.clean_state({}))
 
     def test_missing_file_or_folder(self):
         self.assertEqual(uc.load_state(self.folder / 'missing'), uc.clean_state({}))
@@ -341,7 +381,7 @@ class UpdateGuiTests(unittest.TestCase):
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits', '_play_session_sound'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
             self.github = github or FakeGitHub()
-            stack.enter_context(patch.object(gui, 'check_for_update', functools.partial(check, fetch=self.github)))
+            stack.enter_context(patch.object(gui, 'check_for_update', functools.partial(check, fetch=self.github, now=NOW)))
             self.opened = []
             stack.enter_context(patch.object(gui.webbrowser, 'open', self.opened.append))
             stack.callback(e7_i18n.set_locale, e7_i18n.current_locale())
@@ -388,12 +428,13 @@ class UpdateGuiTests(unittest.TestCase):
 
     def test_saved_result_shows_without_network_then_rechecks_quietly_offline(self):
         with self.window(FakeGitHub(urllib.error.URLError('offline'))) as app:
-            uc.save_state(self.folder, {'latest': '0.2.9', 'checked_at': NOW})
+            uc.save_state(self.folder, {'latest': '0.2.9', 'checked_at': NOW - 2 * uc.CHECK_INTERVAL})
             with patch.object(app, 'after'):
                 app.schedule_update_check()
             self.assertTrue(self.shown())
             app._start_update_check()
             self.finish_check()
+            self.assertEqual(len(self.github.requests), 1)
             self.assertTrue(self.shown())  # offline keeps what was known; no error shown
             self.assertEqual(sum('newer version' in str(v) for v in self.activity()), 1)
 
@@ -491,8 +532,7 @@ class UpdateGuiTests(unittest.TestCase):
             about.check_now_button.invoke()
             self.finish_check()
             self.assertEqual(about.update_status.get(), "Couldn't reach GitHub. Try again later.")
-            app.update_state['retry_after'] = 0.0  # the test skips the hour's wait
-            about.check_now_button.invoke()
+            about.check_now_button.invoke()  # a network error's hour wait does not block Check now
             self.finish_check()
             self.assertEqual(about.update_status.get(), 'Version 0.2.9 is available.')
             self.assertTrue(self.shown())
@@ -506,6 +546,34 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertTrue(self.shown())
             self.assertNotIn('skipped', uc.load_state(self.folder))
 
+    def test_check_now_during_the_startup_check_reports_its_answer(self):
+        with self.window(FakeGitHub(ok())) as app:
+            app._show_about()
+            about = app.about_window
+            app._start_update_check()
+            about.check_now_button.invoke()
+            self.assertEqual(about.update_status.get(), 'Checking…')
+            self.finish_check()
+            self.assertEqual(about.update_status.get(), 'Version 0.2.9 is available.')
+            self.assertEqual(len(self.github.requests), 1)
+            about.close()
+
+    def test_a_skip_during_check_now_is_kept(self):
+        with self.window(FakeGitHub(ok())) as app:
+            app._start_update_check(manual=True)
+            app.update_state = dict(app.update_state, skipped='0.2.9')  # skipped from the header meanwhile
+            self.finish_check()
+            self.assertFalse(self.shown())
+            self.assertEqual(uc.load_state(self.folder)['skipped'], '0.2.9')
+
+    def test_damaged_state_never_stops_startup(self):
+        for enabled in ('True', 'False'):
+            with self.subTest(enabled=enabled), self.window(preferences=f'[GUI]\ncheck_for_updates = {enabled}\n') as app:
+                (self.folder / uc.STATE_FILE).write_text('{"checked_at": ' + '9' * 400 + '}', encoding='utf-8')
+                with patch.object(app, 'after'):
+                    app.schedule_update_check()
+                self.assertFalse(self.shown())
+
     def test_a_skip_during_the_check_is_kept(self):
         with self.window(FakeGitHub(ok())) as app:
             app._start_update_check()
@@ -517,8 +585,9 @@ class UpdateGuiTests(unittest.TestCase):
     def test_one_check_at_a_time_and_none_after_an_import(self):
         with self.window(FakeGitHub(ok())) as app:
             self.assertTrue(app._start_update_check())
-            self.assertFalse(app._start_update_check(manual=True))
+            self.assertFalse(app._start_update_check())
             self.finish_check()
+            self.assertEqual(len(self.github.requests), 1)
             app._restart_required = True
             self.assertFalse(app._start_update_check(manual=True))
 
