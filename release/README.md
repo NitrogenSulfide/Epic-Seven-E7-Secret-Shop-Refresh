@@ -1,6 +1,6 @@
 # E7 Shop Refresh — NitrogenSulfide (Blue Natto)
 
-Version **0.2.9** adds one-click updates: when a newer release is out, a **Update · v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
+Version **0.2.9** adds one-click updates: when a newer release is out, an **Update · v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
 
 Version **0.2.8** moves settings and session history into your user folder, with a first-start prompt to import from 0.2.7 or older. It adds an optional Gold budget and a Brazilian Portuguese (PT-BR) translation by Gabriel (Fish7w7), plus a language button in the window header. Skystone and Gold budgets are now plain number boxes instead of presets and a slider. This release also fixes a Python error that could happen when restarting the app twice in a row.
 

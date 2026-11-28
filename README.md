@@ -150,7 +150,7 @@ new one before the first start; they are then moved over automatically. Set
 `E7_DATA_DIR` to use a different folder.
 
 At startup, at most once a day, the app asks GitHub for the latest release
-number. When a newer version exists, a **Update · v…** button appears in the window
+number. When a newer version exists, an **Update · v…** button appears in the window
 header. Click it and choose **Update now**: the app downloads the new release
 from GitHub, checks its signature, unpacks it into a new
 `E7 Secret Shop Refresh <version>` folder next to the current one, moves your
