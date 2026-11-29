@@ -34,17 +34,21 @@ the main thread does all of this:
    sidebar and dashboard cards and the five metric tiles, draws 3× supersampled rounded
    masks and downsizes them with LANCZOS (`_rounded`, `:248-258`). At 200% scaling the
    dashboard card is roughly 2000×1400 px, so each mask is 6000×4200.
-3. Creates a temporary PhotoImage, copies the pixels and re-applies the ttk style, which
-   forces a re-layout (`:330-336`).
+3. Creates a temporary PhotoImage, copies the pixels and re-applies the ttk style to
+   request a repaint (`:330-336`; the image elements have zero layout minimums, so this
+   is a repaint, not a relayout).
 4. Every widget's cache key includes the window size (`:310`), so all slices are rebuilt
-   even when a widget did not move.
+   even when a widget did not move. That is correct today: the backdrop is re-fitted on
+   every size change, so the pixels behind an unmoved widget change too.
 5. The dashboard relayout (`e7_shop_refresh_gui.py:1359-1423`) and the settings-canvas
    redraw hack (`:706`, also called inside `render`) run alongside. Their child
    `<Configure>` events schedule further renders.
 
-A render takes longer than the 35 ms throttle, so renders queue back to back. Between
-frames, every slice still shows the old size's background while the backdrop already
-shows the new one. That mismatch is the "background moving along with the window".
+Likely effect, pending L1's measurements: `schedule()` merges requests into one pending
+job (`:270-272`). A slow render therefore delays the next frame rather than queueing
+many. Between frames, the slices still show the old size's background while the window
+has already changed size. That mismatch is the most likely source of the "background
+moving along with the window".
 CHANGELOG already notes: "High-resolution resizing/theme repaint can still lag."
 
 ### Drag (move only): not proven yet
@@ -57,9 +61,12 @@ CHANGELOG already notes: "High-resolution resizing/theme repaint can still lag."
     restyles ttk and re-runs the layout even when nothing changed. That can hitch the
     window mid-drag. It would show as an intermittent stutter rather than one on every drag.
   - Aero Snap and edge docking turn a drag into a resize, which runs the full path above.
-  - Tk's own repaint of a full-window image label behind many child windows.
+  - Tk's native painting: Tk 8.6 on Windows moves windows with `MoveWindow(..., TRUE)`
+    (`tkWinWm.c`), which repaints outside `Scenery.render`. A full-window image label
+    sits behind many child windows. Suspected by Codex, not reproduced.
 - **First step:** add an opt-in trace (`E7GUI_TRACE_PAINT=1`) that logs `Scenery.render`
-  calls, their duration and `<Configure>` counts. Then compare three cases on the LG: a
+  calls, their duration, `<Configure>` counts with the widget that sent each, and
+  event-loop gaps (an `after` heartbeat), so native paint stalls show up too. Then compare three cases on the LG: a
   plain move, a snap, and the app with Scenery off.
 
 ### Fix plan (easiest first)
@@ -69,9 +76,9 @@ CHANGELOG already notes: "High-resolution resizing/theme repaint can still lag."
 | L1 | Instrument render time and calls (above) and measure in the frozen build, which has Pillow | S | Turns suspects into numbers; gate for the rest |
 | L2 | Skip the idle-rescan restyle and relayout when the game window did not change | S | Removes the periodic hitch |
 | L3 | During a live resize, only stretch the backdrop. Rebuild the slices once the size has settled (Windows `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` hook, or about 150 ms idle) and show solid panel colours meanwhile | M | Resize feels native; no mismatched slices |
-| L4 | Cache rounded-card art as 9-slice corner sprites per radius and theme; key each slice by its own rectangle, not the window size | M | Cuts per-render cost by an order of magnitude |
+| L4 | Cache rounded-card art as 9-slice corner sprites per radius and theme. Only after L5 (fixed backdrop), key each slice by its own rectangle instead of the window size | M | Removes the biggest per-render cost (size to be measured in L1) |
 | L5 | Render the backdrop once at monitor work-area size and crop it, anchored, instead of rescaling | M | No image scaling on resize at all |
-| L6 | Long term: drop fake transparency (solid cards over one backdrop, or an optional "Solid background" setting, see F6) | L | Resize becomes plain Tk geometry, like a standard app |
+| L6 | Long term: redesign without fake transparency (solid cards over one backdrop). The quick opt-out toggle is F6 | L | Resize becomes plain Tk geometry, like a standard app |
 | L7 | Per-Monitor-v2 DPI with `WM_DPICHANGED` rescaling | L | Only matters for mixed-DPI setups (not this user's) |
 
 Review tier when built: routine (ordinary GUI code); the real gate is an on-screen check
@@ -82,22 +89,22 @@ on the LG monitor.
 | # | Feature | What | Effort | Seen in | Notes / risk |
 |--:|---|---|:-:|---|---|
 | F1 | Alert on "Needs attention" | Sound plus a taskbar flash when a run stops on an error; today it is silent (`e7_shop_refresh_gui.py:3237-3257`) | S | – | Flash without stealing focus |
-| F2 | Remember window size and position | Restore size, position and maximised state, plus the compact bar position (always centred today, `:757-766`) | S | – | Clamp to connected monitors |
-| F3 | Keep PC awake during runs | `SetThreadExecutionState` while a session runs (README only asks users to do this) | S | – | verify whether Background capture needs the display on |
+| F2 | Remember window size and position | Restore size, position and maximised state, plus the compact bar position (the main window always opens centred, `:757-766`; the compact bar reuses the main window's position, `e7_tracker.py:100-118`) | S | – | Clamp to connected monitors |
+| F3 | Keep PC awake during runs | `SetThreadExecutionState` while a session runs (README only asks users to do this). Stops idle sleep and display-off; does not stop a locking screen saver | S | – | verify whether Background capture needs the display on; screen lock stays a known limit |
 | F4 | Crash handler | `sys.excepthook`, thread and Tk callback hooks, then an anonymised crash log and copy dialog (the windowed EXE has no stderr) | S | asunakiyo | Reuse `e7_report.anonymize` |
 | F5 | Single-instance guard | Named mutex; focus the existing window. Two copies can race on the INI, history and the game | S | – | Allow the language, UAC and update restarts |
 | F6 | Solid background / reduced visuals | Setting to turn the Scenery artwork off; also a lag workaround | S | asunakiyo (reduce motion) | Restore styles live |
 | F7 | Follow Windows theme | Light/dark from `AppsUseLightTheme` (today always light first) | S | – | Elevated HKCU caveat |
 | F8 | History table polish | Local time, sortable columns, show more than 25 rows, delete one row | S | – | Keep UTC in the CSV |
-| F9 | "Test recognition" (dry run) button | Expose the engine's existing no-spend `--dry-run` (`e7_background_refresh.py:17-27`) | S | upstream (friendship test) | Background only for S; Mouse and ADB make it M |
+| F9 | "Test recognition" (dry run) button | Expose the engine's existing no-spend `--dry-run` (internals `e7_background_refresh.py:17-27`, CLI flag `:92`) | S | upstream (friendship test) | Background only for S; Mouse and ADB make it M |
 | F10 | Keyboard shortcuts | F5 Scan, Ctrl+C on History and Activity rows; clamp tooltips on screen | S | – | Avoid the stop-key capture |
 | F11 | Use remaining budget | After an early stop, one click pre-fills the unspent Skystones | S | – | Never auto-start |
 | F12 | Configurable pause timeout | Replace the hard-coded 10 s auto-stop on pointer or cover pauses | S | asunakiyo (pause/resume) | Cap 5–120 s |
 | F13 | Settings backup/restore + "Open data folder" | Portable archive of settings and history; CSV export alongside .xlsx | S | asunakiyo | Validate imports |
 | F14 | Log and failure-picture retention | Prune old session logs and `mouse-failures/` by age or count | S | – | Never touch the newest or active run |
 | F15 | Taskbar progress | `ITaskbarList3` progress and pause/error colours while minimised | S | – | Small ctypes COM wrapper |
-| F16 | Unlimited budget mode | Explicit "run until stopped or gold limit" toggle (upstream had a blank budget) | S | upstream, Blightningstar | Guard against accidental drain |
-| F17 | F-keys and key combos for Stop | `e7_stop_key.py` already supports them; GUI and protocol reject them (`e7_shop_refresh_gui.py:180-201`) | M | – | Keep F12 excluded; X11 test |
+| F16 | F-keys and key combos for Stop | `e7_stop_key.py` already supports them; GUI and protocol reject them (`e7_shop_refresh_gui.py:180-201`) | M | – | Keep F12 excluded; X11 test |
+| F17 | Unlimited budget mode | Explicit "run until stopped or gold limit" toggle (upstream had a blank budget). Engine divides by budget (`E7ADBShopRefresh.py:375`) and so do progress and ETA (`e7_shop_refresh_gui.py:3091`) | M | upstream, Blightningstar | Guard against accidental drain |
 | F18 | Lifetime stats and luck vs official rates | Totals, Skystones per Covenant/Mystic vs expected, streaks, records, simple charts (rates exist only for the estimate, `:132`) | M | asunakiyo, Blightningstar (%) | Exclude Debug runs |
 | F19 | Session summary card | Copy or save the end-of-run summary as an image | M | asunakiyo, senkkou, Blightningstar | – |
 | F20 | Pause/Resume button + hotkey | User pause without ending the session | M | asunakiyo (auto) | Pause only at safe boundaries |
@@ -109,7 +116,7 @@ on the LG monitor.
 | F26 | Finish localising engine messages | Stop and error reasons and validation text still in English | M | jasoncheung22 (zh/en) | Keep reports in English |
 | F27 | Compact bar in Mouse mode on a second monitor | Allowed when the bar cannot overlap the game | M | asunakiyo (overlay) | Overlap pauses Mouse mode |
 | F28 | Discord / webhook on finish | Opt-in HTTPS post of the run summary | M | – (no tool has it) | Opt-in, no paths or logs |
-| F29 | Pick one of several game windows + named profiles | Pass the HWND to the Wine helper; presets per account or client | M | – | Re-verify HWND and PID |
+| F29 | Background mode: pick one of several game windows + named profiles | Discovery rejects a second game (`e7_background.py:404-405`) and launch passes no target (`e7_shop_refresh_gui.py:2799-2805`). Needs discovery, capture selection, target propagation and the HWND passed to the Wine helper; presets per account or client. Mouse mode already lets you pick a window | M | – | Re-verify HWND and PID |
 | F30 | More UI languages | Beyond en and pt_BR (zh, ko, ja, es…) via the existing i18n | M | jasoncheung22, day2232 | Needs translators |
 | F31 | First-run tour | Short guided overlay of setup, budget and Start | M | asunakiyo | – |
 | F32 | Scheduled start | Start at a set time or after the daily reset | M | – (no tool has it) | PC awake (F3); unattended-spend risk |
