@@ -106,6 +106,8 @@ def run_background_session(arguments):
                                       buy_mystic=not args.skip_mystic, dry_run=args.dry_run)
         if sys.stdin is not None:
             threading.Thread(target=listen_for_stop, args=(sys.stdin, app), daemon=True).start()
+        if app.input_trace.enabled:
+            print('E7GUI_TRACE_READY', flush=True)
         print('E7GUI_STARTED', flush=True)
         app.start()
         return 0

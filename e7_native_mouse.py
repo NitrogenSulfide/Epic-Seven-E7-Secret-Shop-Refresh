@@ -170,7 +170,8 @@ class WindowsMouse:
             physical_pixel_coordinates()
         self.backend = backend or WindowsCapture()
         self.target = verify_native_target(target,backend=self.backend,lookup=lookup)
-        self.native_stove = lookup(self.target.pid).casefold() == 'epicseven.exe'
+        # EpicSeven_Steam.exe draws the same GLFW window as STOVE's EpicSeven.exe.
+        self.native_stove = lookup(self.target.pid).casefold() in {'epicseven.exe', 'epicseven_steam.exe'}
         self.active = active
         self.grabber = grabber or ImageGrab.grab
         self.sender = sender or self._send
@@ -181,7 +182,7 @@ class WindowsMouse:
         self.pause_revision = 0
 
     def guard(self, *, action=False, point=None, held=False):
-        deadline = None
+        deadline = announced = None
         while True:
             active = self.active()
             self.session_active = self.session_active or active
@@ -221,6 +222,13 @@ class WindowsMouse:
                 if isinstance(details,dict):
                     print('E7GUI_MOUSE_COVERAGE '+json.dumps(details),flush=True)
                 deadline = time.monotonic()+10
+                announced = reason
+            elif reason != announced:
+                print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason':reason}),flush=True)
+                details=getattr(self.backend,'visibility_details',None)
+                if isinstance(details,dict):
+                    print('E7GUI_MOUSE_COVERAGE '+json.dumps(details),flush=True)
+                announced = reason
             if time.monotonic() >= deadline:
                 raise MouseStopped(reason+' No input sent while paused; focus did not return within 10 seconds.')
             time.sleep(.1)

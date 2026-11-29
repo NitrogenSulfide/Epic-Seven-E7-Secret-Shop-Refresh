@@ -77,6 +77,8 @@ class WindowsOcrFailureTest(unittest.TestCase):
         ocr.close_ocr_server()
         self.addCleanup(ocr.close_ocr_server)
         self.addCleanup(setattr, ocr, '_ocr_server', None)
+        ocr._ocr_server_failures = 0
+        self.addCleanup(setattr, ocr, '_ocr_server_failures', 0)
         patches = [mock.patch.object(ocr, 'ocr_backend', return_value='windows'),
                    mock.patch.object(ocr, '_powershell_command', return_value=['powershell'])]
         for patch in patches:
@@ -91,6 +93,17 @@ class WindowsOcrFailureTest(unittest.TestCase):
                 ocr.read_ui_text(self.rgb, (0, 0, 100, 100))
         self.assertEqual(run.call_args.kwargs['errors'], 'replace')
         return str(caught.exception)
+
+    def test_failed_server_is_restarted_a_few_times_then_left_off(self):
+        # One timeout must not slow a long run for good, but a helper that
+        # keeps failing must not be restarted on every frame either.
+        server = mock.Mock(); server.read.side_effect = OSError('The OCR process stopped answering.')
+        failed = subprocess.CompletedProcess([], 1, stdout='', stderr='')
+        with mock.patch.object(ocr, '_OcrServer', return_value=server) as start,                 mock.patch.object(ocr.subprocess, 'run', return_value=failed):
+            for _ in range(ocr.OCR_SERVER_RESTARTS + 2):
+                with self.assertRaises(ValueError):
+                    ocr.read_ui_text(self.rgb, (0, 0, 100, 100))
+        self.assertEqual(start.call_count, 1 + ocr.OCR_SERVER_RESTARTS)
 
     def test_helper_reason_reaches_the_user(self):
         stderr = self.REASON + '. Add English in Settings\r\nAt line:58 char:5\r\n+ throw ...\r\n'

@@ -50,6 +50,18 @@ class FriendshipSessionTests(unittest.TestCase):
         self.assertTrue(engine.call_args.kwargs['buy_friendship'])
         self.assertEqual(engine.call_args.kwargs['gold_cap'], 280000)
 
+    def test_background_session_tells_the_gui_when_detailed_logging_is_on(self):
+        # Without this line the GUI said detailed logging was not enabled.
+        from e7_background_refresh import run_background_session
+        common=['--background-session','--budget','3','--delay','.3','--stop-key','esc','--random-offset','no']
+        for enabled in (True,False):
+            with patch('e7_background_refresh.E7BackgroundShopRefresh') as engine,patch('e7_background_refresh.threading.Thread'),contextlib.redirect_stdout(io.StringIO()) as output:
+                engine.return_value.input_trace.enabled=enabled
+                self.assertEqual(run_background_session(common),0)
+            lines=output.getvalue().splitlines()
+            self.assertEqual('E7GUI_TRACE_READY' in lines,enabled)
+            self.assertIn('E7GUI_STARTED',lines)
+
 
 def shop():
     return np.full((1080,1920,3),30,dtype=np.uint8)
@@ -283,6 +295,12 @@ class TransportTests(unittest.TestCase):
         app=E7MouseShopRefresh.__new__(E7MouseShopRefresh);app.mouse=mouse
         with self.assertRaises(MouseStopped):app.takeScreenshot()
         self.sender.assert_not_called()
+
+    def test_steam_client_gets_the_same_native_layout_as_stove(self):
+        for name in ('EpicSeven.exe','EpicSeven_Steam.exe'):
+            mouse=WindowsMouse(self.target,lambda:True,backend=self.backend,lookup=lambda _,name=name:name,
+                               sender=self.sender,grabber=Mock(return_value=self.image))
+            self.assertTrue(mouse.native_stove,name)
 
     def test_clear_black_bars_map_back_to_cropped_client(self):
         image = Image.new('RGB',(3840,2019),'black')
@@ -2379,6 +2397,9 @@ class NativeEngineTests(unittest.TestCase):
     def test_confirmation_text_requires_matching_item_price_and_currency(self):
         self.assertTrue(confirmation_matches('Cancel Confirm Refresh 3 Skystone','refresh'))
         self.assertFalse(confirmation_matches('Cancel Confirm Refresh 30 Skystone','refresh'))
+        # The Skystone icon read as a leading zero does not change the amount.
+        self.assertTrue(confirmation_matches('Cancel Confirm Refresh 03 Skystone','refresh'))
+        self.assertFalse(confirmation_matches('Cancel Confirm Refresh 033 Skystone','refresh'))
         self.assertTrue(confirmation_matches('Use Skystone to refresh? Cancel Confirm','refresh'))
         self.assertFalse(confirmation_matches('Use Skystone to refresh? 30 Cancel Confirm','refresh'))
         self.assertFalse(confirmation_matches('Use Skystone to refresh? Not enough Skystone Cancel Confirm','refresh'))

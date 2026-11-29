@@ -1,6 +1,6 @@
 """Transport-neutral recognition and observed Secret Shop action flow."""
 from functools import wraps
-import json,math,re,time,uuid
+import json,math,re,shutil,time,uuid
 from pathlib import Path
 import cv2
 import numpy as np
@@ -592,9 +592,20 @@ class ObservedShopFlow:
         max_polls = math.ceil(seconds/self.POLL_SECONDS)+2
         readings = []  # (moved from changed_from, change from previous frame) per poll, for the trace
         frame = None
+        resumes = 0
         while self.loop_active and polls < max_polls and time.monotonic() < deadline:
             frame = self.takeScreenshot(); polls += 1
             captured_at = time.monotonic()
+            if self._capture_resumed:
+                # Frames from before a pointer pause say nothing about rest
+                # now; judge rest again from here, with the full wait (the
+                # extension is capped so the wait stays bounded).
+                previous = previous_at = still_since = None
+                still_steps = 0
+                if resumes < 3:
+                    resumes += 1
+                    deadline = captured_at+seconds
+                    max_polls = polls+math.ceil(seconds/self.POLL_SECONDS)+2
             current = list_view(self._rgb)
             moved = None if before is None else float(np.mean(np.abs(current-before)))
             step = None if previous is None else list_change(current,previous)
@@ -959,11 +970,13 @@ class ObservedShopFlow:
         # Preserve randomized offsets, bounded well inside the observed button.
         dx = max(-(box[2]-box[0])/4,min((box[2]-box[0])/4,dx))
         dy = max(-(box[3]-box[1])/4,min((box[3]-box[1])/4,dy))
-        self._tap_observed(x+dx,y+dy, anchor=(x,y), action=action)
+        return self._tap_observed(x+dx,y+dy, anchor=(x,y), action=action)
 
 
     def _confirm(self,operation,before):
         deadline = time.monotonic()+5
+        resumes = 0  # pointer pauses that extended the wait (capped, so it stays bounded)
+        self._last_failure_folder = None  # crops saved below belong to this attempt
         text_rejected = False
         changed = None
         visibility_rechecks = 0
@@ -1022,6 +1035,9 @@ class ObservedShopFlow:
                 same_button = placed and button_settled(prior,self._rgb,current)
                 if self._capture_resumed:
                     in_place = None
+                    if resumes < 3:
+                        resumes += 1
+                        deadline = max(deadline, time.monotonic()+5)
                 elif placed and not same_button:
                     # The STOVE windowed Covenant dialog (2026-11-14, Mouse and
                     # Background) kept changing between captures 70 ms apart
@@ -1060,9 +1076,14 @@ class ObservedShopFlow:
                 # come before any input.
                 self._confirm_sent = (operation,self._item_name)
                 try:
-                    self._click_button(current, action=operation+' confirm')
+                    sent = self._click_button(current, action=operation+' confirm')
+                    if sent is None and not self.loop_active and not hasattr(self,'mouse'):
+                        # ADB returns no device point only when Stop came
+                        # before the tap, so no input reached the game.
+                        self._confirm_sent = None
                 except MouseRecheckRequired:
                     self._confirm_sent = None
+                    in_place = None  # the in-place hold must restart after a pause
                     if not self.loop_active:
                         return False
                     visibility_rechecks += 1
@@ -1147,11 +1168,14 @@ class ObservedShopFlow:
 
 
     def _same_confirmation_open(self,operation,before,clicked):
-        """The clicked dialog, if it is still open, settled and still names the intended action."""
+        """The clicked dialog, if it is still open, settled and still names the intended action.
+
+        Any pointer pause or Stop on the way gives up: what happened during a
+        pause is unknown, so the dialog may not be the one that was clicked."""
         self.takeScreenshot()
         prior = self._rgb.copy()
         first = confirmation_button(prior,operation,before)
-        if (first is None or any(abs(a-b)>8 for a,b in zip(first,clicked))
+        if (self._capture_resumed or not self.loop_active or first is None or any(abs(a-b)>8 for a,b in zip(first,clicked))
                 or not confirmation_matches(self.read_confirmation_text(prior),operation,self._item_name)):
             return None
         self._poll_wait(operation+' confirm recheck')
@@ -1159,9 +1183,25 @@ class ObservedShopFlow:
             return None
         self.takeScreenshot()
         current = confirmation_button(self._rgb,operation,before)
-        if (current is None or any(abs(a-b)>8 for a,b in zip(current,clicked))
-                or not button_settled(prior,self._rgb,current)
-                or not confirmation_matches(self.read_confirmation_text(self._rgb),operation,self._item_name)):
+        if (self._capture_resumed or not self.loop_active or current is None
+                or any(abs(a-b)>8 for a,b in zip(current,clicked))):
+            return None
+        if not button_settled(prior,self._rgb,current):
+            # The STOVE windowed Covenant dialog animates for as long as it is
+            # open. As in _confirm, a button held in place for
+            # CONFIRM_IN_PLACE_SECONDS counts as settled; a pause or any move
+            # gives up (stop as before).
+            held_since = time.monotonic()
+            while time.monotonic()-held_since < CONFIRM_IN_PLACE_SECONDS:
+                self._poll_wait(operation+' confirm recheck')
+                if not self.loop_active:
+                    return None
+                self.takeScreenshot()
+                current = confirmation_button(self._rgb,operation,before)
+                if (self._capture_resumed or not self.loop_active or current is None
+                        or any(abs(a-b)>8 for a,b in zip(current,clicked))):
+                    return None
+        if not confirmation_matches(self.read_confirmation_text(self._rgb),operation,self._item_name):
             return None
         return current
 
@@ -1190,9 +1230,20 @@ class ObservedShopFlow:
                 Image.fromarray(validated[260:1000,500:1450]).save(folder/'validated.png')
             (folder/'failure.json').write_text(json.dumps(dict(operation=operation,
                 confirmation_clicked=False,normalized_size=[1920,1080])),encoding='utf-8')
+            self._last_failure_folder = folder
             return True
         except OSError:
             return False
+
+
+    def _drop_retried_failure(self):
+        """Remove the crops of an ignored click that is about to be retried.
+
+        They would otherwise be offered for a later, unrelated stop; the retry
+        saves its own crops if it fails too."""
+        folder, self._last_failure_folder = getattr(self,'_last_failure_folder',None), None
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
     def _shop_return_failure_detail(self,operation):
@@ -1293,6 +1344,7 @@ class ObservedShopFlow:
                     box[0] < again[0] < box[2] and box[1] < again[1] < box[3]
                     for box in green_buttons(self._rgb,(1480,110,1880,1080))):
                 raise
+        self._drop_retried_failure()
         print('Navigation: The game did not open the Buy dialog; clicking Buy once more.',flush=True)
         before = self._rgb.copy()
         self._click_button(self._item_button)
@@ -1316,8 +1368,12 @@ class ObservedShopFlow:
         # the full shop (title and Refresh) is verified, and stop at once on
         # any frame without the shop title.
         deadline = None
+        resumes = 0
         while True:
             frame = self.takeScreenshot()
+            if self._capture_resumed and deadline is not None and resumes < 3:
+                resumes += 1
+                deadline = time.monotonic()+REFRESH_FIND_SECONDS
             if self.navigation.shop_visible(frame):
                 self.navigation.require_shop(frame)
                 points = [match['point'] for _,nav in self.navigation.navigators
@@ -1377,6 +1433,7 @@ class ObservedShopFlow:
                      if nav.shop_visible(frame) and (match:=nav.match(frame,'refresh-label.png'))]
             if not again or any(abs(px-anchor[0])>8 or abs(py-anchor[1])>8 for px,py in again):
                 raise
+        self._drop_retried_failure()
         print('Navigation: The game did not open the Refresh dialog; clicking Refresh once more.',flush=True)
         before = self._rgb.copy()
         self._list_before = before

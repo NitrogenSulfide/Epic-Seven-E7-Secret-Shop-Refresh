@@ -83,6 +83,8 @@ class _OcrServer:
 
 
 _ocr_server = None
+_ocr_server_failures = 0
+OCR_SERVER_RESTARTS = 3
 _ocr_server_lock = threading.Lock()
 
 
@@ -125,7 +127,7 @@ def _json_error(stdout):
 
 def _windows_ocr(path):
     """Built-in Windows OCR through the bundled PowerShell helper."""
-    global _ocr_server
+    global _ocr_server, _ocr_server_failures
     command = _powershell_command()
     helper_reason = stopped_reason = ''
     with _ocr_server_lock:
@@ -143,7 +145,11 @@ def _windows_ocr(path):
                 stopped_reason = _failure_reason(str(error))
             if _ocr_server:
                 _ocr_server.close()
-            _ocr_server = False
+            # One-shot read for this frame. A later read starts a fresh server,
+            # so one timeout no longer slows the rest of a long run; after
+            # OCR_SERVER_RESTARTS failures the one-shot reads stay.
+            _ocr_server_failures += 1
+            _ocr_server = None if _ocr_server_failures <= OCR_SERVER_RESTARTS else False
     environment = dict(os.environ); environment['E7_MOUSE_OCR_FRAME'] = str(path)
     # PowerShell writes its own errors in the console code page (cp850 on a
     # Portuguese or Spanish Windows), so never let decoding hide the reason.
@@ -269,7 +275,7 @@ def confirmation_matches(text,operation,item_name=None):
         # the game's fixed three-skystone Refresh. Reject contradictory numbers.
         numbers=re.findall(r'\b\d[\d,.\u00a0]*\b',text)
         if re.search(r'\b(buy|purchase|covenant|mystic|friendship)\b',text):return False
-        if any(re.sub(r'[, .\u00a0]','',number)!='3' for number in numbers):return False
+        if any(int(re.sub(r'[, .\u00a0]','',number))!=3 for number in numbers):return False
         return 'refresh' in text and 'skystone' in text and (bool(numbers) or native_prompt)
     expected = {'Covenant bookmark':('covenant','bookmarks?','184000'),
                 'Mystic medal':('mystic','medals?','280000'),

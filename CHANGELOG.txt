@@ -1,3 +1,24 @@
+0.2.10 (beta) · Reliability fixes
+
+• Steam in Mouse mode now gets the same window layout handling as the STOVE
+  client (the Steam game process was not recognized).
+• Background mode: minimizing the game now pauses the session instead of
+  stopping it with "The game window was resized".
+• ADB mode now checks that the shop list really scrolled before reading page
+  two, and drags again if the emulator dropped the swipe.
+• Confirmation dialogs that are still animating (seen on STOVE) are waited out
+  on a retry instead of stopping the session.
+• "Detailed input logging" now works in Background mode.
+• A pause that changes reason (for example from "cursor over the game" to
+  "minimized") is shown again with the new reason.
+• If the Windows text-recognition helper stops answering, it is restarted
+  (up to three times) instead of falling back to the slow path for the rest
+  of the run.
+• Smaller fixes: a Refresh dialog read as "03 Skystones" is accepted, the stop
+  message after a page-one purchase no longer says nothing was spent, the
+  stop key gets longer to start up, and failed-check screenshots from a
+  retry that then succeeded are no longer kept.
+
 0.2.9 (beta) · One-click updates
 
 • One-click updates. At most once a day, a few seconds after start, the app

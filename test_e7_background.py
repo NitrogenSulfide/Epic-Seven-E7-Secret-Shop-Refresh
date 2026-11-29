@@ -111,6 +111,41 @@ class BackgroundGameTest(unittest.TestCase):
             game.click(5, 5)
         self.assertEqual(wine.sent, [])
 
+    def test_minimized_window_pauses_instead_of_resize_stop(self):
+        # Windows reports a 0 x 0 client area while minimized; that is a pause.
+        game, window, wine = make()
+        game.screenshot()
+        window._size = (0, 0)
+        states = iter(['The game window is minimized or hidden.']*3)
+        def problem():
+            reason = next(states, None)
+            if reason is None:
+                window._size = (3840, 2016)
+            return reason
+        window.problem = problem
+        with mock.patch('builtins.print') as printed, mock.patch.object(bg.time, 'sleep'):
+            with self.assertRaises(MouseRecheckRequired):
+                game.click(100, 100)
+        lines = [call.args[0] for call in printed.call_args_list]
+        self.assertTrue(any(line.startswith('E7GUI_MOUSE_PAUSED') and 'minimized' in line for line in lines))
+        self.assertFalse(any('resized' in line for line in lines))
+        self.assertEqual(wine.sent, [])
+
+    def test_pause_reason_change_is_announced_again(self):
+        game, window, wine = make()
+        game.screenshot()
+        window.problems = ['The game window is minimized or hidden.']*2 + \
+            ['Move your mouse off the game window; background input pauses while the pointer is over it.']*2
+        with mock.patch('builtins.print') as printed, mock.patch.object(bg.time, 'sleep'):
+            with self.assertRaises(MouseRecheckRequired):
+                game.click(100, 100)
+        paused = [call.args[0] for call in printed.call_args_list if call.args[0].startswith('E7GUI_MOUSE_PAUSED')]
+        self.assertEqual(len(paused), 2)
+        self.assertIn('minimized', paused[0])
+        self.assertIn('Move your mouse', paused[1])
+        self.assertEqual(game.pause_revision, 1)  # one pause, two reasons
+        self.assertEqual(wine.sent, [])
+
     def test_wine_and_x_size_mismatch_is_refused(self):
         wine = FakeWine((1920, 1008))
         with self.assertRaisesRegex(ValueError, 'scaling'):

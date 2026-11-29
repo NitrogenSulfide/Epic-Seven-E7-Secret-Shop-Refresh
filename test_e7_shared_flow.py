@@ -281,6 +281,23 @@ class SharedFlowTests(unittest.TestCase):
             self.assertEqual([item.count for item in app.storage.inventory.values()],[3,3])
             self.assertEqual(sum(event[0]=='buy' for event in state['events']),6)
 
+    def test_adb_dropped_swipe_is_dragged_again_before_page_two(self):
+        # An emulator can drop a swipe; page two must not be page one again.
+        app,state=self.make_app('adb',items=True);state['screen']='shop'
+        runner=app._adb_runner.side_effect;swipes=[]
+        def dropping(command,**kwargs):
+            if 'swipe' in command:
+                swipes.append(command)
+                if len(swipes)==1:return SimpleNamespace(returncode=0)
+            return runner(command,**kwargs)
+        app._adb_runner.side_effect=dropping
+        output=io.StringIO()
+        with patch('e7_shop_flow.read_ui_text',return_value=dict(text='',words=[])),patch('e7_shop_flow.time.sleep'),contextlib.redirect_stdout(output):
+            app.refreshShop()
+        self.assertIn('The list did not scroll; dragging once more.',output.getvalue())
+        self.assertEqual(state['refreshes'],2)
+        self.assertEqual([item.count for item in app.storage.inventory.values()],[3,3])
+
     def test_confirmation_validator_rejects_mixed_items_and_conflicting_prices(self):
         for text,operation,item in (
             ('Cancel Confirm Refresh 30 Skystone 3','refresh',None),
@@ -482,6 +499,54 @@ class SharedFlowTests(unittest.TestCase):
             with self.assertRaises(MouseStopped):geometry.point(*point)
         with self.assertRaises(MouseStopped):normalize_game_frame(Image.new('RGB',(500,300)))
         with self.assertRaises(MouseStopped):normalize_game_frame(Image.new('RGB',(1920,800),(50,60,70)))
+
+class SameConfirmationTests(unittest.TestCase):
+    """The Confirm retry: confirm once more only on the very dialog that was clicked."""
+
+    BOX = (900,700,1100,760)
+
+    def flow(self,frames,*,resumed=(),stop_after=None):
+        flow = SimpleNamespace(loop_active=True,_item_name='Covenant bookmark',_rgb=None,_capture_resumed=False,
+                               read_confirmation_text=lambda frame:'text',_poll_wait=lambda action:None)
+        frames, shots = iter(frames), [0]
+        def take():
+            shots[0] += 1
+            flow._rgb = next(frames)
+            flow._capture_resumed = shots[0] in resumed
+            if stop_after is not None and shots[0] >= stop_after:
+                flow.loop_active = False
+        flow.takeScreenshot = take
+        return flow
+
+    def call(self,flow,*,settled,clock=None):
+        frame = np.zeros((1080,1920,3),dtype=np.uint8)
+        with patch('e7_shop_flow.confirmation_button',return_value=self.BOX),                 patch('e7_shop_flow.button_settled',return_value=settled),                 patch('e7_shop_flow.confirmation_matches',return_value=True),                 patch('e7_shop_flow.time.monotonic',side_effect=clock or itertools.count(0,.25)):
+            return ObservedShopFlow._same_confirmation_open(flow,'buy',frame,self.BOX)
+
+    def test_animating_dialog_held_in_place_is_confirmed_once_more(self):
+        frames = [np.full((1080,1920,3),n,dtype=np.uint8) for n in range(20)]
+        self.assertEqual(self.call(self.flow(frames),settled=False),self.BOX)
+
+    def test_any_pause_gives_up(self):
+        frames = [np.zeros((1080,1920,3),dtype=np.uint8)]*20
+        for shot in (1,2,3):
+            with self.subTest(shot=shot):
+                self.assertIsNone(self.call(self.flow(frames,resumed={shot}),settled=shot==1 or shot==2))
+        self.assertIsNone(self.call(self.flow(frames,resumed={3}),settled=False))
+
+    def test_stop_during_a_capture_gives_up(self):
+        frames = [np.zeros((1080,1920,3),dtype=np.uint8)]*20
+        for shot in (1,2):
+            with self.subTest(shot=shot):
+                self.assertIsNone(self.call(self.flow(frames,stop_after=shot),settled=True))
+
+    def test_moved_button_gives_up(self):
+        frames = [np.zeros((1080,1920,3),dtype=np.uint8)]*20
+        moved = (950,700,1150,760)
+        with patch('e7_shop_flow.confirmation_button',side_effect=[self.BOX,self.BOX,moved]),                 patch('e7_shop_flow.button_settled',return_value=False),                 patch('e7_shop_flow.confirmation_matches',return_value=True),                 patch('e7_shop_flow.time.monotonic',side_effect=itertools.count(0,.25)):
+            self.assertIsNone(ObservedShopFlow._same_confirmation_open(
+                self.flow(frames),'buy',np.zeros((1080,1920,3),dtype=np.uint8),self.BOX))
+
 
 class RowRecheckTests(unittest.TestCase):
     def test_tilted_ocr_word_bounds_are_mapped_back_to_level_ui(self):

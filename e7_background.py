@@ -262,15 +262,17 @@ class BackgroundGame:
         self.pause_revision = 0
 
     def guard(self, *, action=False, point=None, held=False):
-        deadline = None
+        deadline = announced = None
         while True:
             active = self.active()
             self.session_active = self.session_active or active
             if (action or self.session_active) and not active:
                 raise MouseStopped('Background session stopped.')
-            if self.window.size() != self.client:
-                raise MouseStopped('The game window was resized. Background session stopped.')
+            # State first: a minimized or closed window reports a 0 x 0 client
+            # area, which is a pause (or a close), not a resize.
             problem = self.window.problem()
+            if problem is None and self.window.size() != self.client:
+                raise MouseStopped('The game window was resized. Background session stopped.')
             if problem is None:
                 if deadline is not None:
                     print('E7GUI_MOUSE_RESUMED', flush=True)
@@ -283,6 +285,12 @@ class BackgroundGame:
                 self.pause_revision += 1
                 print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason': problem}), flush=True)
                 deadline = time.monotonic()+PAUSE_LIMIT
+                announced = problem
+            elif problem != announced:
+                # The same pause, a new reason (e.g. restored, but the pointer
+                # rests on the game): tell the GUI so its hint matches.
+                print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason': problem}), flush=True)
+                announced = problem
             if time.monotonic() >= deadline:
                 raise MouseStopped(problem+f' No input sent while paused; it did not clear within {PAUSE_LIMIT} seconds.')
             time.sleep(.1)

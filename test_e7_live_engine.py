@@ -195,7 +195,7 @@ class EngineTests(unittest.TestCase):
         app = self.make_engine()
         app.budget = 3  # Single-refresh boundary case; no live game actions.
         positions = iter([(10, 10), (20, 20), None, None, None, None, None, None])
-        with patch.object(app, 'clickShop'), patch.object(app, 'takeScreenshot', return_value='fake'), patch.object(app, 'findItemPosition', side_effect=lambda *_: next(positions)), patch.object(app, 'clickBuy', return_value=True), patch.object(app, 'clickRefresh', return_value=True), patch.object(app, 'printResult'), patch.object(app.storage, 'writeToCSV'), patch.object(engine.subprocess, 'run'), patch.object(engine.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch.object(app, 'clickShop'), patch.object(app, 'takeScreenshot', return_value='fake'), patch.object(app, 'findItemPosition', side_effect=lambda *_: next(positions)), patch.object(app, 'clickBuy', return_value=True), patch.object(app, 'clickRefresh', return_value=True), patch.object(app, '_scroll_missed', return_value=False), patch.object(app, 'printResult'), patch.object(app.storage, 'writeToCSV'), patch.object(engine.subprocess, 'run'), patch.object(engine.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()) as output:
             app.refreshShop()
         stats = [json.loads(line.split(' ', 1)[1]) for line in output.getvalue().splitlines() if line.startswith('E7GUI_STATS ')]
         self.assertEqual([(s['covenant'], s['mystic'], s['skystone_spent']) for s in stats], [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 3), (1, 1, 3)])

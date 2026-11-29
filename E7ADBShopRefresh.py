@@ -163,7 +163,7 @@ class E7ADBShopRefresh(ObservedShopFlow):
         self.keyboard_thread.start()
         try:
             ready=getattr(self,'_stop_key_ready',None)
-            if ready is not None and not ready.wait(2):
+            if ready is not None and not ready.wait(6):
                 self._stop_key_error='The global Stop key monitor did not start. No refresh input sent.'
                 self.request_stop('The global Stop key monitor did not start. No refresh input sent.')
                 raise MouseStopped(self._stop_reason)
@@ -412,7 +412,9 @@ class E7ADBShopRefresh(ObservedShopFlow):
 
             xoff, yoff = self.generateSwipeOffset()
             page_one = getattr(self, '_rgb', None)
-            page_one = page_one.copy() if self.fast_waits and page_one is not None else None
+            # Every transport checks the drag: an emulator can drop an ADB swipe
+            # too, and page two would then be page one again.
+            page_one = page_one.copy() if page_one is not None else None
             self.swipe(x1+xoff,y1+yoff,x1+xoff,y2+yoff)
             #wait for action to complete
             # Judge the scroll only on a frame verified as the shop. A pointer
@@ -437,8 +439,10 @@ class E7ADBShopRefresh(ObservedShopFlow):
                     self.swipe(x1+xoff,y2+yoff,x1+xoff,y1+yoff)
                     screenshot = self._shop_rechecked(self._settled_screenshot(1, 'scroll reverse settle', changed_from=page_one))
                     if screenshot is not None and self._scroll_missed(page_one):
+                        spent = ('nothing was spent on this page.' if not brought else
+                                 'purchases on this page are counted; nothing else was spent.')
                         raise MouseStopped('The shop list did not move after three drags, so not every item '
-                                           'could be checked. Stopped before Refresh; nothing was spent on this page.')
+                                           'could be checked. Stopped before Refresh; '+spent)
 
             if screenshot is None or not self.loop_active: break
             #look at shop (page 2); the frame was verified as the shop above
