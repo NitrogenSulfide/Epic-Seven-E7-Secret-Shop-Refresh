@@ -16,7 +16,7 @@ Hi, I'm Blue Natto. This is a small, unofficial hobby project for fellow Epic Se
 
 ## EZ Mode · download, extract, start
 
-**[Download the Windows app — v0.2.10](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.10/E7ShopRefresh-0.2.10.zip)** · **[What's new in v0.2.10](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.10)** · **[Detailed setup / troubleshooting](release/SETUP.md)**
+**[Download the Windows app — v0.2.11](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.11/E7ShopRefresh-0.2.11.zip)** · **[What's new in v0.2.11](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.11)** · **[Detailed setup / troubleshooting](release/SETUP.md)**
 
 > [!WARNING]
 > **Ban risk:** This is unofficial automation. [Smilegate's terms](https://common.game.onstove.com/terms/index?gameType=MOBILE&langCode=en&termsType=1) prohibit unauthorized scripts and macros. Account penalties, including bans, are possible; use at your own risk.
@@ -123,14 +123,14 @@ See the [setup guide](release/SETUP.md) if the device isn't detected. BlueStacks
 <details>
 <summary>Upgrading from v0.2.8 or older</summary>
 
-- **From v0.2.8:** download v0.2.10 manually once and extract it into a fresh folder. Your settings and history are already in your user data folder and carry over automatically; future releases use the **Update · v…** button.
-- **From v0.2.7 or older:** download and extract v0.2.10 into a fresh folder. On first start, the app looks next to the new folder, on the Desktop, and in Downloads, and offers to import your old settings and history (or lets you pick the old folder or start fresh). The old folder is only read, never modified, and a backup is saved under `legacy-backup`. You can also import later via **Settings › Advanced › Import settings from an older version…**, or manually copy `ADBconfig.ini`, `ShopRefreshGUI.ini`, and `ShopRefreshHistory` from the old `runtime` folder into the new one before first launch.
+- **From v0.2.8:** download v0.2.11 manually once and extract it into a fresh folder. Your settings and history are already in your user data folder and carry over automatically; future releases use the **Update · v…** button.
+- **From v0.2.7 or older:** download and extract v0.2.11 into a fresh folder. On first start, the app looks next to the new folder, on the Desktop, and in Downloads, and offers to import your old settings and history (or lets you pick the old folder or start fresh). The old folder is only read, never modified, and a backup is saved under `legacy-backup`. You can also import later via **Settings › Advanced › Import settings from an older version…**, or manually copy `ADBconfig.ini`, `ShopRefreshGUI.ini`, and `ShopRefreshHistory` from the old `runtime` folder into the new one before first launch.
 
 </details>
 
 ## Source, credits & support
 
-**E7Source-0.2.10.zip** on the release page has the full source and rebuild steps. See [build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
+**E7Source-0.2.11.zip** on the release page has the full source and rebuild steps. See [build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
 
 - **Original engine:** Solunium — GNU GPL-3.0.
 - **GUI & enhancements:** NitrogenSulfide (Blue Natto).

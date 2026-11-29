@@ -1,5 +1,7 @@
 # E7 Shop Refresh — NitrogenSulfide (Blue Natto)
 
+Version **0.2.11** looks for new versions at most every few hours instead of once a day, also while the app stays open, so the **Update · v…** button shows up the same day a release comes out.
+
 Version **0.2.10** is a reliability release: Steam in Mouse mode gets the same window handling as STOVE, minimizing the game in Background mode pauses instead of stopping, ADB mode checks that the shop list really scrolled, and confirmation dialogs that are still animating are waited out. From 0.2.9, update with the **Update · v…** button.
 
 Version **0.2.9** adds one-click updates: when a newer release is out, an **Update · v…** button in the window header offers **Update now**. The app downloads it, checks its signature, installs it into a new folder next to this one, moves your shortcuts and restarts into it; your settings carry over and this folder stays as a way back. It also gives the window dark title bars in the dark theme.
@@ -30,7 +32,7 @@ are faster (about 5–6.5 seconds per refresh on Steam at 2560 × 1440, down fro
 8.5). It also includes the 0.1.4 trial changes: the global Stop key, optional
 Friendship Points purchases, remaining-time estimates, BlueStacks fixes and warm
 display tint handling. See CHANGELOG.txt or About & Credits → Release notes.
-Players need only **E7ShopRefresh-0.2.10.zip**; extract it into a fresh folder.
+Players need only **E7ShopRefresh-0.2.11.zip**; extract it into a fresh folder.
 New settings start in Background mode. Your existing saved mode is preserved; the
 app offers a one-click switch when another mode suits the game it finds.
 
