@@ -170,7 +170,15 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn('latest', state)
         self.assertEqual(state['checked_at'], NOW)
 
-    def test_checks_at_most_once_a_day(self):
+    def test_a_release_is_seen_within_hours_not_a_day(self):
+        # 0.2.9 waited a full day after a check that said "current".
+        self.assertLessEqual(uc.CHECK_INTERVAL, 6 * 3600)
+        github = FakeGitHub(ok())
+        _, state = check('0.2.8', {'latest': '0.2.8', 'checked_at': NOW - uc.CHECK_INTERVAL - 1}, now=NOW, fetch=github)
+        self.assertEqual(len(github.requests), 1)
+        self.assertEqual(state['latest'], '0.2.9')
+
+    def test_checks_at_most_once_per_interval(self):
         github = FakeGitHub(ok())
         _, state = check('0.2.8', {}, now=NOW, fetch=github)
         result, _ = check('0.2.8', state, now=NOW + uc.CHECK_INTERVAL - 1, fetch=github)
@@ -416,7 +424,8 @@ class UpdateGuiTests(unittest.TestCase):
         with self.window(FakeGitHub(ok())) as app:
             with patch.object(app, 'after') as after:
                 app.schedule_update_check()
-            after.assert_called_once_with(uc.STARTUP_DELAY_MS, app._start_update_check)
+            self.assertEqual(after.call_args_list, [unittest.mock.call(uc.RECHECK_MS, app._recheck_for_update),
+                                                    unittest.mock.call(uc.STARTUP_DELAY_MS, app._start_update_check)])
             self.assertTrue(app._start_update_check())
             self.finish_check()
             self.assertTrue(self.shown())
@@ -437,6 +446,60 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertEqual(len(self.github.requests), 1)
             self.assertTrue(self.shown())  # offline keeps what was known; no error shown
             self.assertEqual(sum('newer version' in str(v) for v in self.activity()), 1)
+
+    def test_open_window_checks_again_when_the_interval_is_up(self):
+        with self.window(FakeGitHub(ok())) as app:
+            clock = [NOW]
+            fake = lambda current, state, force=False: check(current, state, fetch=self.github, now=clock[0], force=force)
+            with patch.object(gui, 'check_for_update', fake):
+                uc.save_state(self.folder, {'latest': '0.2.8', 'checked_at': NOW - 60})
+                with patch.object(app, 'after'):
+                    app.schedule_update_check()  # a check a minute ago said "current"
+                self.assertFalse(self.shown())
+                ticks, real_after = [], app.after
+                def after(ms, func=None, *args):  # keep the log-queue poll, catch the hourly tick
+                    if ms == uc.RECHECK_MS:
+                        ticks.append(func)
+                        return 'tick'
+                    return real_after(ms, func, *args)
+                with patch.object(app, 'after', after):
+                    clock[0] = NOW + 3600
+                    app._recheck_for_update()  # an hour later: not due, no request
+                    self.finish_check()
+                    self.assertEqual(self.github.requests, [])
+                    self.assertFalse(self.shown())
+                    clock[0] = NOW + uc.CHECK_INTERVAL
+                    app._recheck_for_update()  # due: asks GitHub and shows the button
+                    self.finish_check()
+                self.assertEqual(ticks, [app._recheck_for_update] * 2)
+                self.assertEqual(len(self.github.requests), 1)
+                self.assertTrue(self.shown())
+                app.check_updates.set(False)  # turned off in About: ticks stay quiet
+                clock[0] = NOW + 3 * uc.CHECK_INTERVAL
+                with patch.object(app, 'after'):
+                    app._recheck_for_update()
+                self.assertFalse(app._update_busy)
+                self.assertEqual(len(self.github.requests), 1)
+
+    def test_turning_the_check_on_later_needs_no_restart(self):
+        with self.window(FakeGitHub(ok()), preferences='[GUI]\ncheck_for_updates = False\n') as app:
+            self.assertFalse(app.check_updates.get())
+            ticks, real_after = [], app.after
+            def after(ms, func=None, *args):
+                if func in (app._recheck_for_update, app._start_update_check):
+                    ticks.append((ms, func))
+                    return 'tick'
+                return real_after(ms, func, *args)
+            with patch.object(app, 'after', after):
+                app.schedule_update_check()
+                self.assertEqual(ticks, [(uc.RECHECK_MS, app._recheck_for_update)])  # no startup check while off
+                app._recheck_for_update()
+                self.assertEqual(self.github.requests, [])
+                app.check_updates.set(True)
+                app._recheck_for_update()
+                self.finish_check()
+            self.assertEqual(len(self.github.requests), 1)
+            self.assertTrue(self.shown())
 
     def test_offline_start_shows_nothing(self):
         with self.window(FakeGitHub(TimeoutError())) as app:
@@ -489,7 +552,7 @@ class UpdateGuiTests(unittest.TestCase):
             self.finish_check()
             app._show_about()
             about = app.about_window
-            self.assertEqual(about.update_check.cget('text'), 'Check for new versions on startup')
+            self.assertEqual(about.update_check.cget('text'), 'Check for new versions')
             about.update_check.invoke()
             self.assertFalse(app.check_updates.get())
             self.assertFalse(self.shown())
@@ -502,8 +565,11 @@ class UpdateGuiTests(unittest.TestCase):
             uc.save_state(self.folder, {'latest': '0.2.9', 'checked_at': NOW})
             with patch.object(app, 'after') as after:
                 app.schedule_update_check()
-            after.assert_not_called()
+            # Only the quiet tick (so turning the check on later works); no startup check.
+            after.assert_called_once_with(uc.RECHECK_MS, app._recheck_for_update)
             self.assertFalse(self.shown())
+            self.assertFalse(app._start_update_check())
+            self.assertEqual(self.github.requests, [])
 
     def test_environment_opt_out(self):
         with self.window() as app, patch.dict(os.environ, {uc.DISABLE_VARIABLE: '1'}):
@@ -610,7 +676,7 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertEqual(app.update_hint.text(), 'A versão 0.2.9 está disponível.')
             self.assertIn('Nova versão disponível: v0.2.9', [str(v) for v in self.activity()])
             app._show_about()
-            self.assertEqual(app.about_window.update_check.cget('text'), 'Verificar novas versões ao iniciar')
+            self.assertEqual(app.about_window.update_check.cget('text'), 'Verificar novas versões')
             app.about_window.close()
 
     # One-click update (e7_update_install); downloads and the new copy are fakes.

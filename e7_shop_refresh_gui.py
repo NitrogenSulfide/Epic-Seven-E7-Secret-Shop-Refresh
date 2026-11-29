@@ -31,7 +31,7 @@ from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar
 from e7_links import PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
-from e7_update_check import (CheckResult, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
+from e7_update_check import (CheckResult, RECHECK_MS, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
                              check as check_for_update, disabled_by_environment as update_check_disabled,
                              load_state as load_update_state, save_state as save_update_state)
 import e7_update_install as update_install
@@ -553,7 +553,7 @@ class RefreshGui(tk.Tk):
         self.dark_mode = tk.BooleanVar(value=False)
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
-        # Ask GitHub once a day whether a newer release exists (About dialog checkbox).
+        # Ask GitHub every few hours whether a newer release exists (About dialog checkbox).
         self.check_updates = tk.BooleanVar(value=True)
         self.update_state = {}
         self._update_result = None
@@ -1000,12 +1000,23 @@ class RefreshGui(tk.Tk):
             self._append_log(f'Credits preference save failed: {exc}\n')
 
     def schedule_update_check(self):
-        """At startup: show what the last check found, then ask GitHub in the background (at most daily)."""
-        if not self.check_updates.get() or update_check_disabled() or not automatic_check_supported(APP_VERSION):
+        """At startup: show what the last check found, then ask GitHub in the background,
+        and again while the app stays open (check() limits requests to CHECK_INTERVAL)."""
+        if update_check_disabled() or not automatic_check_supported(APP_VERSION):
+            return
+        # The tick runs even while the About checkbox is off, so turning it on
+        # takes effect without a restart; while off, each tick does nothing.
+        self.after(RECHECK_MS, self._recheck_for_update)
+        if not self.check_updates.get():
             return
         self.update_state = load_update_state(DATA_DIR)
         self._show_update_result(cached_result(APP_VERSION, self.update_state))
         self.after(STARTUP_DELAY_MS, self._start_update_check)
+
+    def _recheck_for_update(self):
+        """Every RECHECK_MS while open; turning the check off in About makes these ticks do nothing."""
+        self._start_update_check()
+        self.after(RECHECK_MS, self._recheck_for_update)
 
     def _start_update_check(self, manual=False):
         """Run one check on a worker thread; the answer comes back through log_queue."""
@@ -1015,9 +1026,10 @@ class RefreshGui(tk.Tk):
             if manual:  # Check now during the startup check: report that check's answer in About
                 self._update_manual_waiting = True
             return manual
-        if not manual and (not self.check_updates.get() or update_check_disabled()):
+        if not manual and (not self.check_updates.get() or update_check_disabled()
+                           or self._update_install is not None):  # a running update keeps its own release
             return False
-        if manual and not self.update_state:
+        if not self.update_state:
             self.update_state = load_update_state(DATA_DIR)  # opted out at startup: nothing loaded yet
         self._update_busy = True
         state = dict(self.update_state)

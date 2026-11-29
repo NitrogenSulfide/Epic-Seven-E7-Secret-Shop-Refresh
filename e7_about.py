@@ -69,7 +69,7 @@ class AboutDialog(tk.Toplevel):
                                              command=app._save_credits_preference,
                                              style='Large.TCheckbutton')
         self.startup_check.grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,dp(2)))
-        # Once a day the app asks GitHub for the latest version number; nothing is downloaded.
+        # Every few hours the app asks GitHub for the latest version number; nothing is downloaded.
         self.update_check = ttk.Checkbutton(footer,text=t('update.check_on_startup'),
                                             variable=app.check_updates,
                                             command=app._save_update_preference,

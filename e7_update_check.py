@@ -1,7 +1,7 @@
 """Tell the player when GitHub has a newer release. Never downloads or installs anything.
 
 check() asks GitHub's "latest release" API (drafts and prereleases excluded) at
-most once a day and compares its tag with VERSION. Only the tag is used;
+most once every CHECK_INTERVAL and compares its tag with VERSION. Only the tag is used;
 the release page link is built from its version number. Any
 network or format problem is quiet: the caller gets status 'unreachable' and
 shows nothing unless the player pressed "Check now".
@@ -27,13 +27,19 @@ API_URL = 'https://api.github.com/repos/NitrogenSulfide/Epic-Seven-E7-Secret-Sho
 API_PREFIX = 'https://api.github.com/'
 STATE_FILE = 'update-check.json'
 DISABLE_VARIABLE = 'E7_NO_UPDATE_CHECK'
-CHECK_INTERVAL = 24 * 3600       # automatic checks: at most once a day
+# Automatic checks: at most every 6 hours. 0.2.9 waited a day, so a release went
+# unseen for up to a day by anyone who had opened the app that morning.
+CHECK_INTERVAL = 6 * 3600
 FAILURE_RETRY = 3600             # after a network error or an unexpected answer
 MAX_BACKOFF = 24 * 3600          # longest wait a rate-limit answer can ask for
 MIN_BACKOFF = 60
 TIMEOUT = 5
 MAX_BYTES = 256 * 1024           # a release answer is a few KB; anything bigger is refused
 STARTUP_DELAY_MS = 5000
+# While the app stays open it looks again every half hour; check() itself
+# decides whether a request is due (CHECK_INTERVAL, or FAILURE_RETRY after an
+# error), so most ticks never reach the network and a due one waits <= 30 min.
+RECHECK_MS = 1800 * 1000
 _TAG = re.compile(r'v(\d{1,4})\.(\d{1,4})\.(\d{1,4})', re.ASCII)
 _VERSION = re.compile(r'(\d{1,4})\.(\d{1,4})\.(\d{1,4})(-rc\d{0,4})?', re.ASCII)
 
@@ -219,7 +225,7 @@ def _has_signed_package(assets, version):
 def check(current, state, *, now=None, fetch=urllib_fetch, force=False):
     """Return (CheckResult, new_state). Never raises for network or answer problems.
 
-    force (the "Check now" button) ignores the daily limit and the hour's wait after a
+    force (the "Check now" button) ignores CHECK_INTERVAL and the hour's wait after a
     network error, but not a wait that GitHub asked for (403/429).
     """
     now = time.time() if now is None else now

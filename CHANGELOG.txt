@@ -1,3 +1,9 @@
+0.2.11 (beta) · Faster update notice
+
+• The app now looks for a new version every few hours instead of once a day,
+  and also while it stays open, so the Update button shows up the same day a
+  release comes out. Check now in About & Credits still checks at once.
+
 0.2.10 (beta) · Reliability fixes
 
 • Steam in Mouse mode now gets the same window layout handling as the STOVE

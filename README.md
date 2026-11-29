@@ -110,13 +110,13 @@ See the [setup guide](release/SETUP.md) if the device isn't detected. BlueStacks
 
 ## Updating
 
-**From v0.2.9 onward (Windows):** at most once a day on startup, the app checks GitHub for a newer release. When one is available, an **Update · v…** button appears in the window header. Click it and choose **Update now**:
+**From v0.2.9 onward (Windows):** the app checks GitHub for a newer release a few seconds after start (0.2.9 and 0.2.10: at most once a day; from 0.2.11: at most every few hours, also while it stays open). When one is available, an **Update · v…** button appears in the window header. Click it and choose **Update now**:
 
 - Downloads the release from GitHub and verifies its signature (unsigned or invalid downloads are never installed).
 - Unpacks into a new `E7 Secret Shop Refresh <version>` folder beside your current one, updates your Desktop/Start-menu shortcuts, and restarts into it.
 - Your settings and history carry over automatically — they live in `%LOCALAPPDATA%\E7 Secret Shop Refresh` on Windows (`~/.local/share/e7-shop-refresh` on Linux; set `E7_DATA_DIR` to override).
 - Your previous folder stays untouched so you can roll back by opening its `E7 Secret Shop Refresh.exe`; delete it whenever you're done with it.
-- Updates never start during a running session. Turn startup checks off in **About & Credits** (**Check for new versions on startup**), or set `E7_NO_UPDATE_CHECK=1`.
+- Updates never start during a running session. Turn the checks off in **About & Credits** (**Check for new versions**; 0.2.10 and older say "on startup"), or set `E7_NO_UPDATE_CHECK=1`.
 
 **From a source checkout (including Linux):** the update dialog gives you `git pull --ff-only` to copy and run in the repo folder.
 
