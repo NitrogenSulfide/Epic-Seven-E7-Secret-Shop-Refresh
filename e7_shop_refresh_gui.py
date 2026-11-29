@@ -27,8 +27,8 @@ from e7_engine_protocol import MAX_BUDGET, MAX_GOLD_CAP, RunSettings, validate_s
 from e7_history import history_mode, read_sessions, export_sessions
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
-from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon
-from e7_links import PROFILE, release_url, bug_report_url
+from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon, star_icon
+from e7_links import REPOSITORY, PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
 from e7_update_check import (CheckResult, RECHECK_MS, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
@@ -881,6 +881,7 @@ class RefreshGui(tk.Tk):
             style.configure(name, background=active, foreground=fg, bordercolor=border, lightcolor=border, darkcolor=border)
             style.map(name, background=[('active', border)], foreground=[('disabled', muted)])
         style.configure('Coffee.TButton', space=self._dp(10), anchor='w')
+        style.configure('HeaderLink.TButton', space=self._dp(6), anchor='w')
         style.configure('Update.Accent.TButton', space=self._dp(8))
         style.configure('Accent.TButton', background='#2563eb', foreground='#ffffff')
         style.map('Accent.TButton', background=[('disabled', active), ('active', '#1d4ed8')], foreground=[('disabled', muted), ('!disabled', '#ffffff')])
@@ -913,8 +914,11 @@ class RefreshGui(tk.Tk):
         target = t('theme.switch_light') if dark else t('theme.switch_dark')
         self.theme_image = theme_icon(self, self._dp(25), dark)
         self.theme_button.configure(text=target if self.theme_image else ('☀' if dark else '☾'), image=self.theme_image or '', compound='none')
-        self.github_image = github_icon(self, ASSET_DIR, self._dp(24), dark, color='#60a5fa' if dark else '#2563eb')
-        self.github_button.configure(image=self.github_image or '', text='' if self.github_image else t('app.github'))
+        self.star_image = star_icon(self, self._dp(18), dark)
+        self.star_button.configure(image=self.star_image or '',
+                                   text=t('app.star') if self.star_image else f'★ {t("app.star")}')
+        self.follow_image = github_icon(self, ASSET_DIR, self._dp(18), dark, color='#60a5fa' if dark else '#2563eb')
+        self.follow_button.configure(image=self.follow_image or '', text=t('app.follow'))
         if hasattr(self, 'scenery'):
             self.scenery.schedule()
         if self.about_window is not None and self.about_window.winfo_exists():
@@ -1535,10 +1539,18 @@ class RefreshGui(tk.Tk):
         self.compact_button = ttk.Button(header_actions, text=t('tracker.compact_action'), padding=(dp(10), dp(6)),
                                          command=self._enter_compact, cursor='hand2')
         ThemeHint(self.compact_button, lambda: t('tracker.compact_hint'))
-        self.github_button = ttk.Button(header_actions, text=t('app.github'), padding=dp(6), cursor='hand2',
-                                         command=lambda: webbrowser.open(PROFILE))
-        self.github_button.pack(side='left', padx=(0, dp(6)))
-        self.github_hint = ThemeHint(self.github_button, lambda: t('app.github_hint'))
+        self.star_button = ttk.Button(header_actions, text=t('app.star'), compound='left',
+                                      style='HeaderLink.TButton', width=0, padding=(dp(8), dp(6), dp(10), dp(6)),
+                                      cursor='hand2', takefocus=True,
+                                      command=lambda: webbrowser.open(REPOSITORY))
+        self.star_button.pack(side='left', padx=(0, dp(6)))
+        self.star_hint = ThemeHint(self.star_button, lambda: t('app.star_hint'))
+        self.follow_button = ttk.Button(header_actions, text=t('app.follow'), compound='left',
+                                        style='HeaderLink.TButton', width=0, padding=(dp(8), dp(6), dp(10), dp(6)),
+                                        cursor='hand2', takefocus=True,
+                                        command=lambda: webbrowser.open(PROFILE))
+        self.follow_button.pack(side='left', padx=(0, dp(6)))
+        self.follow_hint = ThemeHint(self.follow_button, lambda: t('app.follow_hint'))
         self.bug_image = bug_icon(self, dp(24))
         self.bug_button = ttk.Button(header_actions, image=self.bug_image or '',
                                      text='' if self.bug_image else t('app.bug'),

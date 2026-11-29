@@ -36,6 +36,25 @@ def github_icon(master, asset_dir, size, dark, color=None):
         return None
 
 
+def star_icon(master, size, dark):
+    if Image is None:
+        return None
+    import math
+    s = size * 4
+    image = Image.new('RGBA', (s, s))
+    draw = ImageDraw.Draw(image)
+    color = '#fbbf24' if dark else '#d97706'
+    cx, cy = s * .5, s * .52
+    outer, inner = s * .42, s * .19
+    points = []
+    for index in range(10):
+        angle = math.radians(-90 + index * 36)
+        radius = outer if index % 2 == 0 else inner
+        points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+    draw.polygon(points, fill=color)
+    return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=master)
+
+
 def bug_icon(master, size):
     if Image is None:
         return None

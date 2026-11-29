@@ -4,8 +4,9 @@ import os
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
-from e7_appearance import profile_avatar
+from e7_appearance import github_icon, profile_avatar, star_icon
 from e7_i18n import t
+from e7_links import PROFILE, REPOSITORY
 
 class AboutDialog(tk.Toplevel):
     def __init__(self, app, project, first_time=False):
@@ -84,13 +85,25 @@ class AboutDialog(tk.Toplevel):
         ttk.Label(update_row,textvariable=self.update_status,wraplength=dp(460)).grid(row=0,column=1,sticky='w',padx=(dp(10),0))
         links = ttk.Frame(footer)
         links.grid(row=3,column=0,sticky='w')
-        ttk.Button(links,text=t('about.upstream_project'),command=lambda: webbrowser.open('https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh')).pack(side='left')
+        self.star_button = ttk.Button(links,text=t('about.star_repo'),compound='left',style='HeaderLink.TButton',
+                                      width=0,padding=(dp(10),dp(8),dp(12),dp(8)),cursor='hand2',
+                                      command=lambda: webbrowser.open(REPOSITORY))
+        self.star_button.pack(side='left',padx=(0,dp(6)))
+        self.follow_button = ttk.Button(links,text=t('about.follow_author'),compound='left',style='HeaderLink.TButton',
+                                        width=0,padding=(dp(10),dp(8),dp(12),dp(8)),cursor='hand2',
+                                        command=lambda: webbrowser.open(PROFILE))
+        self.follow_button.pack(side='left',padx=(0,dp(6)))
+        self.upstream_button = ttk.Button(links,text=t('about.upstream_project'),cursor='hand2',
+                                          command=lambda: webbrowser.open('https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh'))
+        self.upstream_button.pack(side='left')
         self.continue_button = ttk.Button(footer,text=t('about.continue') if first_time else t('common.close'),command=self.close,style='Accent.TButton')
         self.continue_button.grid(row=3,column=2,sticky='e',padx=(dp(8),0))
         self.apply_theme(app.dark_mode.get())
+        self.update_idletasks()
         left,top,width,height = app._screen_work_area()
-        w,h = min(dp(700),width-dp(48)),min(dp(720),height-dp(48))
-        self.minsize(min(dp(600),w),min(dp(420),h))
+        min_w = max(dp(600), footer.winfo_reqwidth())
+        w,h = min(max(dp(700), min_w), width-dp(48)), min(dp(720), height-dp(48))
+        self.minsize(min(min_w, w), min(dp(420), h))
         x = max(left,min(app.winfo_rootx()+(app.winfo_width()-w)//2,left+width-w))
         y = max(top,min(app.winfo_rooty()+(app.winfo_height()-h)//2,top+height-h))
         self.geometry(f'{w}x{h}+{x}+{y}')
@@ -104,6 +117,12 @@ class AboutDialog(tk.Toplevel):
                 widget.configure(fg=fg)
         for reader in self.readers:
             reader.configure(bg=field,fg=fg,insertbackground=fg,selectbackground='#2563eb',selectforeground='white')
+        dp = self.app._dp
+        self.star_image = star_icon(self, dp(16), dark)
+        self.star_button.configure(image=self.star_image or '',
+                                   text=t('about.star_repo') if self.star_image else f'★ {t("about.star_repo")}')
+        self.follow_image = github_icon(self, self.app_asset_dir, dp(16), dark, color='#60a5fa' if dark else '#2563eb')
+        self.follow_button.configure(image=self.follow_image or '', text=t('about.follow_author'))
 
     def check_now(self):
         if self.app._start_update_check(manual=True):

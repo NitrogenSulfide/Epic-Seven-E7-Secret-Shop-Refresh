@@ -674,7 +674,8 @@ class GuiTests(unittest.TestCase):
 
     def test_main_header_has_version_github_and_bug_buttons(self):
         self.assertIn(gui.APP_VERSION, self.app.version_button.cget('text'))
-        self.assertIsNotNone(self.app.github_button)
+        self.assertIsNotNone(self.app.star_button)
+        self.assertIsNotNone(self.app.follow_button)
         self.assertIsNotNone(self.app.bug_button)
 
     def test_spending_card_tracks_budget_without_rewriting_session_total(self):
@@ -1014,11 +1015,23 @@ class GuiTests(unittest.TestCase):
         self.assertIn(e7_about.t('about.tested_clients'), quickstart)
         self.assertIn('Also buy Friendship Points', quickstart)
         self.assertNotIn('unavailable', dialog.readers[titles.index('Release notes')].get('1.0', 'end'))
-        self.assertFalse(hasattr(dialog, 'github_button'))
-        self.assertEqual(self.app.github_button.cget('text'), 'GitHub')  # Empty fixture asset folder.
+        self.assertEqual(self.app.star_button.cget('text'), 'Star' if self.app.star_image else '★ Star')
+        self.assertEqual(self.app.follow_button.cget('text'), 'Follow')
         with patch.object(gui.webbrowser, 'open') as link:
-            self.app.github_button.invoke()
+            self.app.star_button.invoke()
+            link.assert_called_once_with('https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh')
+        with patch.object(gui.webbrowser, 'open') as link:
+            self.app.follow_button.invoke()
             link.assert_called_once_with('https://github.com/NitrogenSulfide')
+        with patch.object(e7_about.webbrowser, 'open') as link:
+            dialog.star_button.invoke()
+            link.assert_called_once_with('https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh')
+        with patch.object(e7_about.webbrowser, 'open') as link:
+            dialog.follow_button.invoke()
+            link.assert_called_once_with('https://github.com/NitrogenSulfide')
+        with patch.object(e7_about.webbrowser, 'open') as link:
+            dialog.upstream_button.invoke()
+            link.assert_called_once_with('https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh')
         dialog.close()
 
     def test_mouse_single_window_is_readable_selected_and_ready(self):
