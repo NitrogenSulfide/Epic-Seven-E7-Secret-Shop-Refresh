@@ -1,0 +1,138 @@
+# Backlog
+
+Surveyed 2026-11-29 at v0.2.11 (`afe66d3`). Backlog only: nothing here is scheduled.
+
+Sources:
+- An independent repo survey by Neon, with file:line evidence for every item:
+  [neon-feature-survey.md](neon-feature-survey.md).
+- A separate pass by Claude.
+- A comparison with 12 other Epic Seven shop-refresh tools on GitHub (READMEs read, nothing run).
+  Among them: Solunium upstream, asunakiyo/ShopRefresh, Allan-Tecchio Mouse-Free,
+  jasoncheung22, day2232, senkkou E7AutoBuy, Blightningstar and Haolinc.
+- Repo issues, CHANGELOG notes and open follow-ups.
+
+Effort: **S** = under a day, **M** = 1–3 days, **L** = about a week, **XL** = more than a week.
+The "Seen in" column names competitors that already have the feature. A dash means none
+does, which may make it a differentiator. **verify** means demand or OS behaviour needs a
+check before the work starts.
+
+## 1. Improvement: window drag/resize lag
+
+**Symptom:** dragging or resizing the window drags or smears the background for half a
+second or more.
+
+### Resize: cause found in code (timing not yet measured)
+
+The window fakes transparency. Each "see-through" panel and label is a ttk widget showing
+its own slice of the background picture (`Scenery`, `e7_appearance.py:169`). On every size
+change (`<Configure>` on the root, `e7_appearance.py:233`, throttled to 35 ms at `:272`),
+the main thread does all of this:
+
+1. Re-fits the whole HD background to the new window size and uploads a new full-window
+   image (`e7_appearance.py:285-290`).
+2. For every see-through widget (`:302-337`): crops a slice, composites it and, for the
+   sidebar and dashboard cards and the five metric tiles, draws 3× supersampled rounded
+   masks and downsizes them with LANCZOS (`_rounded`, `:248-258`). At 200% scaling the
+   dashboard card is roughly 2000×1400 px, so each mask is 6000×4200.
+3. Creates a temporary PhotoImage, copies the pixels and re-applies the ttk style, which
+   forces a re-layout (`:330-336`).
+4. Every widget's cache key includes the window size (`:310`), so all slices are rebuilt
+   even when a widget did not move.
+5. The dashboard relayout (`e7_shop_refresh_gui.py:1359-1423`) and the settings-canvas
+   redraw hack (`:706`, also called inside `render`) run alongside. Their child
+   `<Configure>` events schedule further renders.
+
+A render takes longer than the 35 ms throttle, so renders queue back to back. Between
+frames, every slice still shows the old size's background while the backdrop already
+shows the new one. That mismatch is the "background moving along with the window".
+CHANGELOG already notes: "High-resolution resizing/theme repaint can still lag."
+
+### Drag (move only): not proven yet
+
+- A pure move is already skipped: same size means no render (`e7_appearance.py:268`).
+- Mixed DPI is ruled out because both monitors run at 200%, although the process is only
+  system-DPI-aware (`e7_shop_refresh_gui.py:3770`).
+- Remaining suspects:
+  - The 10-second idle rescan (`_rescan_idle_devices`, `e7_shop_refresh_gui.py:2381`)
+    restyles ttk and re-runs the layout even when nothing changed. That can hitch the
+    window mid-drag. It would show as an intermittent stutter rather than one on every drag.
+  - Aero Snap and edge docking turn a drag into a resize, which runs the full path above.
+  - Tk's own repaint of a full-window image label behind many child windows.
+- **First step:** add an opt-in trace (`E7GUI_TRACE_PAINT=1`) that logs `Scenery.render`
+  calls, their duration and `<Configure>` counts. Then compare three cases on the LG: a
+  plain move, a snap, and the app with Scenery off.
+
+### Fix plan (easiest first)
+
+| # | Change | Effort | Expected effect |
+|--:|---|:-:|---|
+| L1 | Instrument render time and calls (above) and measure in the frozen build, which has Pillow | S | Turns suspects into numbers; gate for the rest |
+| L2 | Skip the idle-rescan restyle and relayout when the game window did not change | S | Removes the periodic hitch |
+| L3 | During a live resize, only stretch the backdrop. Rebuild the slices once the size has settled (Windows `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` hook, or about 150 ms idle) and show solid panel colours meanwhile | M | Resize feels native; no mismatched slices |
+| L4 | Cache rounded-card art as 9-slice corner sprites per radius and theme; key each slice by its own rectangle, not the window size | M | Cuts per-render cost by an order of magnitude |
+| L5 | Render the backdrop once at monitor work-area size and crop it, anchored, instead of rescaling | M | No image scaling on resize at all |
+| L6 | Long term: drop fake transparency (solid cards over one backdrop, or an optional "Solid background" setting, see F6) | L | Resize becomes plain Tk geometry, like a standard app |
+| L7 | Per-Monitor-v2 DPI with `WM_DPICHANGED` rescaling | L | Only matters for mixed-DPI setups (not this user's) |
+
+Review tier when built: routine (ordinary GUI code); the real gate is an on-screen check
+on the LG monitor.
+
+## 2. Missing features, easiest to hardest
+
+| # | Feature | What | Effort | Seen in | Notes / risk |
+|--:|---|---|:-:|---|---|
+| F1 | Alert on "Needs attention" | Sound plus a taskbar flash when a run stops on an error; today it is silent (`e7_shop_refresh_gui.py:3237-3257`) | S | – | Flash without stealing focus |
+| F2 | Remember window size and position | Restore size, position and maximised state, plus the compact bar position (always centred today, `:757-766`) | S | – | Clamp to connected monitors |
+| F3 | Keep PC awake during runs | `SetThreadExecutionState` while a session runs (README only asks users to do this) | S | – | verify whether Background capture needs the display on |
+| F4 | Crash handler | `sys.excepthook`, thread and Tk callback hooks, then an anonymised crash log and copy dialog (the windowed EXE has no stderr) | S | asunakiyo | Reuse `e7_report.anonymize` |
+| F5 | Single-instance guard | Named mutex; focus the existing window. Two copies can race on the INI, history and the game | S | – | Allow the language, UAC and update restarts |
+| F6 | Solid background / reduced visuals | Setting to turn the Scenery artwork off; also a lag workaround | S | asunakiyo (reduce motion) | Restore styles live |
+| F7 | Follow Windows theme | Light/dark from `AppsUseLightTheme` (today always light first) | S | – | Elevated HKCU caveat |
+| F8 | History table polish | Local time, sortable columns, show more than 25 rows, delete one row | S | – | Keep UTC in the CSV |
+| F9 | "Test recognition" (dry run) button | Expose the engine's existing no-spend `--dry-run` (`e7_background_refresh.py:17-27`) | S | upstream (friendship test) | Background only for S; Mouse and ADB make it M |
+| F10 | Keyboard shortcuts | F5 Scan, Ctrl+C on History and Activity rows; clamp tooltips on screen | S | – | Avoid the stop-key capture |
+| F11 | Use remaining budget | After an early stop, one click pre-fills the unspent Skystones | S | – | Never auto-start |
+| F12 | Configurable pause timeout | Replace the hard-coded 10 s auto-stop on pointer or cover pauses | S | asunakiyo (pause/resume) | Cap 5–120 s |
+| F13 | Settings backup/restore + "Open data folder" | Portable archive of settings and history; CSV export alongside .xlsx | S | asunakiyo | Validate imports |
+| F14 | Log and failure-picture retention | Prune old session logs and `mouse-failures/` by age or count | S | – | Never touch the newest or active run |
+| F15 | Taskbar progress | `ITaskbarList3` progress and pause/error colours while minimised | S | – | Small ctypes COM wrapper |
+| F16 | Unlimited budget mode | Explicit "run until stopped or gold limit" toggle (upstream had a blank budget) | S | upstream, Blightningstar | Guard against accidental drain |
+| F17 | F-keys and key combos for Stop | `e7_stop_key.py` already supports them; GUI and protocol reject them (`e7_shop_refresh_gui.py:180-201`) | M | – | Keep F12 excluded; X11 test |
+| F18 | Lifetime stats and luck vs official rates | Totals, Skystones per Covenant/Mystic vs expected, streaks, records, simple charts (rates exist only for the estimate, `:132`) | M | asunakiyo, Blightningstar (%) | Exclude Debug runs |
+| F19 | Session summary card | Copy or save the end-of-run summary as an image | M | asunakiyo, senkkou, Blightningstar | – |
+| F20 | Pause/Resume button + hotkey | User pause without ending the session | M | asunakiyo (auto) | Pause only at safe boundaries |
+| F21 | Target-buy and time stop conditions | Stop after N Covenant/Mystic buys or M minutes | M | Blightningstar, senkkou (count) | Engine protocol fields |
+| F22 | Volume slider, Friendship callout, custom sounds | `winsound` has no volume; scale the PCM | M | asunakiyo (chime) | Asset credits |
+| F23 | Tray icon + Windows toast notifications | Minimise to tray with live stats; toast on finish or error | M | – | Elevated-session caveats |
+| F24 | Clear stops on out-of-gold, out-of-Skystone and connection-lost dialogs | Recognise them explicitly instead of a generic timeout (`e7_mouse_confirmation.py:268`) | M | Blightningstar (resources) | Needs real frames in the corpus |
+| F25 | ADB discovery beyond BlueStacks | MuMu, LDPlayer, Nox by name and port | M | senkkou, Haolinc, day2232 (MuMu) | Live-test each emulator |
+| F26 | Finish localising engine messages | Stop and error reasons and validation text still in English | M | jasoncheung22 (zh/en) | Keep reports in English |
+| F27 | Compact bar in Mouse mode on a second monitor | Allowed when the bar cannot overlap the game | M | asunakiyo (overlay) | Overlap pauses Mouse mode |
+| F28 | Discord / webhook on finish | Opt-in HTTPS post of the run summary | M | – (no tool has it) | Opt-in, no paths or logs |
+| F29 | Pick one of several game windows + named profiles | Pass the HWND to the Wine helper; presets per account or client | M | – | Re-verify HWND and PID |
+| F30 | More UI languages | Beyond en and pt_BR (zh, ko, ja, es…) via the existing i18n | M | jasoncheung22, day2232 | Needs translators |
+| F31 | First-run tour | Short guided overlay of setup, budget and Start | M | asunakiyo | – |
+| F32 | Scheduled start | Start at a set time or after the daily reset | M | – (no tool has it) | PC awake (F3); unattended-spend risk |
+| F33 | ADB mode on Linux | Linux `adb` for emulators, Waydroid or a phone | M | Haolinc (phone) | verify demand |
+| F34 | Read gold and Skystones from the screen | OCR the balances; stop at a floor instead of a typed cap | L | asunakiyo, Blightningstar | Recognition corpus needed |
+| F35 | Auto-recover after server reset or disconnect | Re-navigate to the shop after the reset or reconnect screen, within limits | L | jasoncheung22 (to-do), Reddit tool (detect only) | Builds on F24; spend safety |
+| F36 | Per-Monitor-v2 DPI | Same as L7 | L | asunakiyo (any scale) | Rebuild fonts, icons, styles |
+| F37 | Lv.85 red-gear detection (pause and alert) | Alert, don't auto-buy | L | – | False positives |
+| F38 | Ultrawide (>2:1) game windows | 21:9 and 32:9 clients | L | – | Needs real screenshots |
+| F39 | Accessibility pass | Text-size setting, high contrast, screen-reader check | L | asunakiyo (reduce motion) | verify Narrator with Tk |
+| F40 | Wayland on Linux | Portal ScreenCast + GlobalShortcuts | XL | – | Desktop-dependent |
+| F41 | Non-English game client | Templates and OCR per game language | XL | – | Large recognition surface |
+| F42 | Code signing / less SmartScreen and UAC friction | Authenticode; UIAccess exploration | XL | purpxd (installer) | Cert cost; UIPI limits |
+
+### Considered and dropped (already present)
+
+Autosave, dark mode with dark title bars, the signed one-click updater, the gold cap, item
+toggles, the global stop key, the compact always-on-top bar, ETA and budget estimate,
+history with Excel export, Copy report, randomised click offsets, the pointer-pause guard,
+pt_BR, and the job-object process cleanup. Citations are in
+[neon-feature-survey.md](neon-feature-survey.md#considered-and-rejected-already-present).
+
+### Quick-win bundle
+
+F1, F2, F3, F4, F5 and L1–L2 are all S and touch separate code. Together they would make one
+"polish" release that makes the app feel like a standard, well-behaved app.
