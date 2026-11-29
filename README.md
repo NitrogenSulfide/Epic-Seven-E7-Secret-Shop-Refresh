@@ -1,75 +1,60 @@
 # E7 Secret Shop Refresh (Beta)
 
-Opens Epic Seven's Secret Shop, buys Covenant Bookmarks and Mystic Medals, and
-refreshes until your Skystone budget runs out. Works with **Steam** (Windows 11 and
-Linux) and **STOVE** in the background, so you can keep using your PC. Windows app;
-Linux runs from source.
+[![Latest Release](https://img.shields.io/github/v/release/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh?label=release)](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/latest)
+![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%20Linux%20(Proton)-blue)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Blue%20Natto-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/bluenatto)
 
-Hi, I'm Blue Natto. This is a small, unofficial hobby project for fellow Epic Seven
-players, based on Solunium's GPL-3.0 engine. Feedback and bug reports are welcome!
+Opens Epic Seven's Secret Shop, buys the currencies you choose (**Covenant Bookmarks**, **Mystic Medals**, and optional **Friendship Points**), and refreshes until your **Skystone** or **Gold** budget is reached. Works in the **background** on **Steam** (Windows 11 and Linux/Proton) and **STOVE**, so you can keep using your PC — with **Mouse** and **ADB** modes for emulators. Windows comes as a standalone app; Linux runs from source.
 
-> ⚠️ **Beta, only tested on my own PCs.** Steam (Windows 11 and Linux), the STOVE client and
-> Google Play Games Developer Emulator work for me. Other PCs, emulators and settings
-> may hit edge cases I haven't seen. Start with a small Skystone budget, and if
-> something breaks, report it on [GitHub Issues](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/issues)
-> or Reddit with the log line the app shows.
+[Download](#ez-mode--download-extract-start) · [Screenshots](#what-it-looks-like) · [Tested Clients](#tested-game-clients) · [Features](#features) · [Linux](#linux--steam-on-proton) · [Emulators](#emulators--mouse-and-adb) · [Updating](#updating)
+
+Hi, I'm Blue Natto. This is a small, unofficial hobby project for fellow Epic Seven players, based on Solunium's GPL-3.0 engine. Feedback and bug reports are welcome!
+
+> [!NOTE]
+> **Beta — only tested on my own PCs.** Steam (Windows 11 and Linux), the STOVE client, and Google Play Games Developer Emulator work for me, but other PCs, emulators, and display settings may hit edge cases I haven't seen. Start with a small Skystone budget, and if something breaks, click **Copy report** in the app (and optionally attach screenshots from **Open pictures**) when reporting on [GitHub Issues](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/issues) or Reddit.
 
 ## EZ Mode · download, extract, start
 
-**[Download the Windows app — v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.9/E7ShopRefresh-0.2.9.zip)**
+**[Download the Windows app — v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/download/v0.2.9/E7ShopRefresh-0.2.9.zip)** · **[What's new in v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.9)** · **[Detailed setup / troubleshooting](release/SETUP.md)**
 
+> [!WARNING]
 > **Ban risk:** This is unofficial automation. [Smilegate's terms](https://common.game.onstove.com/terms/index?gameType=MOBILE&langCode=en&termsType=1) prohibit unauthorized scripts and macros. Account penalties, including bans, are possible; use at your own risk.
 
 1. Extract the **whole ZIP**, then open **E7 Secret Shop Refresh.exe**. Python is included.
-   Windows 11 may show **Windows protected your PC**: click **More info**, then
-   **Run anyway** (the app is not code-signed). Then choose **Yes** at the
-   administrator prompt; it appears every time the app opens.
+   Windows 11 may show **Windows protected your PC**: click **More info**, then **Run anyway** (the app is not code-signed). Then choose **Yes** at the administrator prompt; it appears every time the app opens.
 
    <img src="docs/media/windows-smartscreen-1-more-info.png" alt="Windows protected your PC: click More info" width="360"> <img src="docs/media/windows-smartscreen-2-run-anyway.png" alt="Then click Run anyway" width="360">
-2. Open Epic Seven (English) on the home screen or in the Secret Shop, with no popups open.
-3. On **Steam or STOVE**, leave **Background** selected. On an emulator or Google
-   Play Games, use [Mouse or ADB](#emulators--mouse-and-adb) instead.
-4. Set your **Skystone budget** and check the **Stop key**, then press **Start Refresh**.
 
-**To stop:** press the Stop key (default: backtick `` ` ``, below Esc) from any
-window, or click **Stop Session**.
+2. Open Epic Seven (**English**) on the home screen or in the Secret Shop, with no popups open.
+3. On **Steam or STOVE**, leave **Background** selected. On an emulator or Google Play Games, use [Mouse or ADB](#emulators--mouse-and-adb) instead.
+4. Pick which items to buy, set your **Skystone budget** (and optional **Gold budget**), check the **Stop key**, and press **Start Refresh**.
 
-**[Detailed setup / troubleshooting](release/SETUP.md)** ·
-**[What's new in v0.2.9](https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh/releases/tag/v0.2.9)**
+**To stop:** press the Stop key (default: backtick `` ` ``, below Esc) from any window, or click **Stop Session**.
 
-**Tips for a smooth run**
+### Tips for a smooth run
 
 - **Two monitors work best:** game on one, everything else on the other.
-- **One monitor:** leave the game open behind your other windows. Covering it is
-  fine, but **never minimize it**; a minimized game stops drawing and the run stops.
-- Keep your pointer off the game window, still or moving: the game cancels the
-  app's clicks while the pointer rests on it, so the app pauses until you move it
-  off, and stops after 10 seconds. Park it on the compact tracker bar, the
-  taskbar or another screen. With one fullscreen monitor, the compact bar is the
-  place.
+- **One monitor:** leave the game open behind your other windows. Covering it is fine, but **never minimize it** — a minimized game stops drawing and the run stops.
+- **Keep your pointer off the game window** (still or moving): the game cancels background clicks while the pointer rests on it, so the app pauses until you move it off, and stops after 10 seconds. Park it on the compact tracker bar, the taskbar, or another screen. With one fullscreen monitor, the compact bar is the place.
 - Start from the home screen or the Secret Shop, with no Refresh or Buy dialog open.
-- Don't resize the game, toggle fullscreen, or open a second Epic Seven window
-  during a run.
+- Don't resize the game, toggle fullscreen, or open a second Epic Seven window during a run.
 - Keep the PC awake: don't let it sleep or lock during a run.
 - Try a small budget first.
 
 ## What it looks like
 
-A real Background run on STOVE in v0.2.9 (dark theme). With a 150-skystone and
-1,000,000-gold budget, it stopped at the Gold limit (832,000 gold spent)
-with 147 skystones used, after 3 Covenant and 1 Mystic buys. Settings sit on the left and save themselves; the current session,
-activity log and run history are on the right. A light theme is one click away.
+A real Background run on STOVE in v0.2.9 (dark theme). With a 150-Skystone and 1,000,000-gold budget, it stopped at the Gold limit (832,000 gold spent, 147 Skystones used) after 3 Covenant and 1 Mystic buys. Settings sit on the left and save automatically; the live session, activity log, and run history are on the right. A light theme is one click away.
 
 <img src="docs/media/v0.2.9-gold-limit-run.png" alt="v0.2.9 main window after a real Background run that stopped at the Gold limit: 147 of 150 skystones and 832,000 gold spent, 3 Covenant and 1 Mystic buys" width="800">
 
-The globe button in the header switches the app to Brazilian Portuguese (PT-BR):
-
-<img src="docs/media/v0.2.8-main-window-pt-br.png" alt="v0.2.8 main window in Brazilian Portuguese" width="800">
-
-While it runs, the app can shrink to a small always-on-top bar with purchases,
-Skystones spent, time left and a Stop button:
+While running (Background and ADB modes), the app can shrink to a small always-on-top bar showing purchases, Skystones spent, estimated time left, status hints, and a Stop button:
 
 <img src="docs/media/v0.2.1-linux-compact-tracker.png" alt="Compact tracker bar during a run" width="600">
+
+The globe button in the header switches the app UI to **Brazilian Portuguese (PT-BR)** (Epic Seven itself still needs to be in English):
+
+<img src="docs/media/v0.2.8-main-window-pt-br.png" alt="v0.2.8 main window in Brazilian Portuguese" width="800">
 
 ## Tested game clients
 
@@ -80,20 +65,24 @@ Skystones spent, time left and a Stop button:
 | Official **STOVE** client | Tested | Tested | Unavailable |
 | Google Play Games on PC **Developer Emulator** | Unavailable | Tested | Tested |
 
-Other clients and emulators have not been tested. The game must be in English,
-in landscape, at least 640 × 360.
+Other clients and emulators have not been tested. **Epic Seven must be in English**, in landscape, at least 640 × 360. On Windows, non-English OS installations are supported as long as English or another Latin-script Windows OCR language pack is installed.
+
+## Features
+
+- **Background automation (Steam & STOVE):** sends clicks straight to the game window and reads frames directly, leaving your mouse free while other windows cover the game.
+- **Skystone & Gold budgets:** set a **Skystone budget** and an optional **Gold budget** (stops before a purchase or refresh would exceed your cap), with live expected-buys/gold estimates and a remaining-time countdown.
+- **Choose what to buy:** toggle **Covenant Bookmarks**, **Mystic Medals**, and optional **Friendship Points** (off by default) individually.
+- **Strict verification before every click:** checks shop markers, item rows/stock (skipping already-bought items), and confirmation dialogs before clicking, recovers safely from ignored clicks or slow server dialogs, and stops on anything unexpected rather than guessing. See [regression coverage](docs/AUTOMATION-REGRESSIONS.md).
+- **Human-paced controls & alerts:** randomized tap offsets, adjustable timing variation, configurable global **Stop key**, optional **Compact tracker**, and independent **Start/Stop SFX** and voice callouts (**Say "Covenant!"** / **Say "Mystic!"**).
+- **Everyday QoL:** auto-saving settings stored in your user data folder, light/dark themes (with dark Windows title bars), session history with **Export Excel**, **English & Brazilian Portuguese (PT-BR)** UI, one-click signed updates, in-app Quickstart, and one-click **Copy report** / **Open pictures** for bug reports.
 
 ## Background mode · Steam and STOVE
 
-Clicks go straight to the game window and frames are read from the window itself,
-so your pointer never moves and other windows can cover the game. The game runs as
-administrator, so the app does too: Windows asks each time it opens.
+Clicks go straight to the game window and frames are read from the window itself, so your pointer never moves and other windows can cover the game. Both Steam and STOVE run Epic Seven as administrator on Windows, so the app opens as administrator too (Windows asks each time you launch it).
 
 ## Linux · Steam on Proton
 
-Same Background mode, driven from inside the game's Wine session. Tested on Linux
-Mint 22 (Cinnamon, X11) with Proton Experimental. Wayland isn't supported yet: log
-in to an X11 session.
+Same Background mode, driven from inside the game's Wine session. Tested on Linux Mint 22 (Cinnamon, X11) with Proton Experimental. Wayland isn't supported yet: log in to an X11 session.
 
 ```bash
 git clone https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh.git
@@ -103,73 +92,49 @@ cd Epic-Seven-E7-Secret-Shop-Refresh
 ./e7-shop-refresh-linux.sh menu     # optional: add it to your app menu (menu-remove undoes it)
 ```
 
-On Debian, Ubuntu or Mint the packages are
+On Debian, Ubuntu, or Mint the packages are:
 `sudo apt install python3-venv python3-tk tesseract-ocr gcc-mingw-w64-x86-64`.
 Python packages go into `.venv` inside the folder; nothing is installed system-wide.
 
 ## Emulators · Mouse and ADB
 
-**Mouse** moves your real pointer, so leave the PC alone during a run and keep the
-game uncovered. Pick **Control mode → Mouse**, then choose the game window.
+**Mouse** moves your real pointer, so leave the PC alone during a run and keep the game uncovered. Pick **Control mode → Mouse**, then choose the game window.
 
 **ADB** runs through the emulator and leaves your pointer free:
 
 1. Enable and authorize ADB debugging in your emulator.
-2. Pick **Control mode → ADB** and select the device (Google's Developer Emulator
-   is **localhost:6520**). Use **Scan** if it isn't listed; BlueStacks 5 players
-   show up by name when ADB is enabled.
+2. Pick **Control mode → ADB** and select the device (Google's Developer Emulator is **localhost:6520**). Use **Scan** if it isn't listed; BlueStacks 5 players show up by name when ADB is enabled.
 3. Press **Start Refresh**.
 
-See the [setup guide](release/SETUP.md) if the device isn't detected. BlueStacks
-hasn't been live-tested yet.
+See the [setup guide](release/SETUP.md) if the device isn't detected. BlueStacks hasn't been live-tested yet.
 
-## Features
+## Updating
 
-- Skystone budget, live purchase counters and a configurable Stop key.
-- Optional **Also buy Friendship Points** (off by default).
-- Session history with Excel export; day/night themes; in-app Quickstart.
-- Randomized tap positions and adjustable timing variation.
-- Checks shop buttons and confirmation text before every click, and stops on
-  anything unexpected rather than guessing. See
-  [regression coverage](docs/AUTOMATION-REGRESSIONS.md).
+**From v0.2.9 onward (Windows):** at most once a day on startup, the app checks GitHub for a newer release. When one is available, an **Update · v…** button appears in the window header. Click it and choose **Update now**:
 
-**Updating:** from 0.2.9 on, use the **Update · v…** button described below. From 0.2.8
-or older, extract the new release into a fresh folder and run it. From
-0.2.8, settings and session history live in your user folder
-(`%LOCALAPPDATA%\E7 Secret Shop Refresh` on Windows,
-`~/.local/share/e7-shop-refresh` on Linux), so they carry over by themselves.
-Upgrading from 0.2.7 or older, the first start looks for your previous
-version next to the new folder, on the Desktop and in Downloads, and asks
-whether to import its settings and history (or lets you choose its folder, or
-start fresh). The import copies them with a backup under `legacy-backup` and
-notes it in the Activity log; the old folder is only read, never changed. You
-can import later from **Settings › Advanced › Import settings from an older
-version**. If that doesn't work for you, copy `ADBconfig.ini`,
-`ShopRefreshGUI.ini` and `ShopRefreshHistory` from the old `runtime` into the
-new one before the first start; they are then moved over automatically. Set
-`E7_DATA_DIR` to use a different folder.
+- Downloads the release from GitHub and verifies its signature (unsigned or invalid downloads are never installed).
+- Unpacks into a new `E7 Secret Shop Refresh <version>` folder beside your current one, updates your Desktop/Start-menu shortcuts, and restarts into it.
+- Your settings and history carry over automatically — they live in `%LOCALAPPDATA%\E7 Secret Shop Refresh` on Windows (`~/.local/share/e7-shop-refresh` on Linux; set `E7_DATA_DIR` to override).
+- Your previous folder stays untouched so you can roll back by opening its `E7 Secret Shop Refresh.exe`; delete it whenever you're done with it.
+- Updates never start during a running session. Turn startup checks off in **About & Credits** (**Check for new versions on startup**), or set `E7_NO_UPDATE_CHECK=1`.
 
-At startup, at most once a day, the app asks GitHub for the latest release
-number. When a newer version exists, an **Update · v…** button appears in the window
-header. Click it and choose **Update now**: the app downloads the new release
-from GitHub, checks its signature, unpacks it into a new
-`E7 Secret Shop Refresh <version>` folder next to the current one, moves your
-shortcuts to it and restarts into it. Your settings carry over (they live in
-your user folder), and the old folder is left as it was, so you can go back by
-opening the old `E7 Secret Shop Refresh.exe`; delete the old folder when you no
-longer need it. Updates never start while a session is running, and a download
-whose signature does not check out is thrown away. Releases without a signature
-only offer the release page. In a source checkout (including Linux) the dialog
-shows `git pull --ff-only` to copy instead. Turn the check off with **Check for
-new versions on startup** in About & Credits, or set `E7_NO_UPDATE_CHECK=1`.
+**From a source checkout (including Linux):** the update dialog gives you `git pull --ff-only` to copy and run in the repo folder.
 
-## Source and credits
+<details>
+<summary>Upgrading from v0.2.8 or older</summary>
 
-**E7Source-0.2.9.zip** on the release page has the source and rebuild steps. See
-[build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
+- **From v0.2.8:** download v0.2.9 manually once and extract it into a fresh folder. Your settings and history are already in your user data folder and carry over automatically; future releases use the **Update · v…** button.
+- **From v0.2.7 or older:** download and extract v0.2.9 into a fresh folder. On first start, the app looks next to the new folder, on the Desktop, and in Downloads, and offers to import your old settings and history (or lets you pick the old folder or start fresh). The old folder is only read, never modified, and a backup is saved under `legacy-backup`. You can also import later via **Settings › Advanced › Import settings from an older version…**, or manually copy `ADBconfig.ini`, `ShopRefreshGUI.ini`, and `ShopRefreshHistory` from the old `runtime` folder into the new one before first launch.
 
-Software is GPL-3.0; see [LICENSE](LICENSE), [CREDITS.txt](CREDITS.txt) and
-[upstream notices](UPSTREAM.md). Third-party artwork and audio keep their own
-rights. This is an independent community tool, not endorsed by Smilegate.
+</details>
 
-Optional support: [Buy me a coffee](https://ko-fi.com/bluenatto).
+## Source, credits & support
+
+**E7Source-0.2.9.zip** on the release page has the full source and rebuild steps. See [build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
+
+- **Original engine:** Solunium — GNU GPL-3.0.
+- **GUI & enhancements:** NitrogenSulfide (Blue Natto).
+- **Contributors:** Gold spending limit, Brazilian Portuguese (PT-BR) localization, and the updater idea by Gabriel ([@Fish7w7](https://github.com/Fish7w7)).
+- **Licences:** Software is GPL-3.0; see [LICENSE](LICENSE), [CREDITS.txt](CREDITS.txt), and [upstream notices](UPSTREAM.md). Third-party artwork and audio keep their own rights. This is an independent community tool, not endorsed by Smilegate.
+
+If this tool saves you from endless Secret Shop clicking and you'd like to say thanks, you can **[buy me a coffee on Ko-fi](https://ko-fi.com/bluenatto)** — completely optional!
