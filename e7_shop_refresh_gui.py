@@ -4008,14 +4008,16 @@ class RefreshGui(tk.Tk):
             self.process_tree.close()
         if native_running:
             release_native_button()
-        # Cancel scheduled callbacks before Tcl commands are destroyed.
-        # Tk's own timers (e.g. an animated ttk.Progressbar) hold Tcl-list scripts
-        # that tkinter's after_cancel cannot take apart, so those are cancelled in Tcl.
+        # Cancel scheduled callbacks before Tcl commands are destroyed. Only the
+        # timers are cancelled here: each widget deletes its own callback commands
+        # as it is destroyed. (tkinter's after_cancel would delete a child's
+        # command too, e.g. a pending tooltip on a button, and the child's
+        # destroy then failed with "can't delete Tcl command".)
         for callback in self.tk.splitlist(self.tk.call("after", "info")):
             try:
-                self.after_cancel(callback)
-            except (TypeError, tk.TclError):
                 self.tk.call("after", "cancel", callback)
+            except tk.TclError:
+                pass
         super().destroy()
         if self._native_icons:
             self._native_icons.close()

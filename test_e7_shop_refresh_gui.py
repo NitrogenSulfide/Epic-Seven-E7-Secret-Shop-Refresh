@@ -830,6 +830,18 @@ class GuiTests(unittest.TestCase):
         self.app = gui.RefreshGui()
         self.app.withdraw()
 
+    def test_close_with_a_pending_timer_on_a_child_widget(self):
+        # A tooltip waits on its own button (button.after). Closing then must not
+        # delete that timer's Tcl command twice ("can't delete Tcl command").
+        widget = self.app
+        while widget.winfo_children():
+            widget = widget.winfo_children()[0]
+        self.assertIsNot(widget, self.app)
+        widget.after(60000, lambda: None)
+        self.app.destroy()
+        self.app = gui.RefreshGui()
+        self.app.withdraw()
+
     def tearDown(self):
         self.credits_auto_patch.stop()
         if self.app.process and self.app.process.poll() is None:
