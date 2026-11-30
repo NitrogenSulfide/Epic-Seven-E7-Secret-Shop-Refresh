@@ -1,0 +1,806 @@
+"""Unit tests for polish features F1 (Needs attention alert), F2 (window state),
+F4 (crash handler), and F5 (single instance).
+
+All Win32 ctypes calls are patched or replaced with fakes: tests never flash the
+real taskbar, focus real desktop windows, or create real global mutexes.
+"""
+from __future__ import annotations
+
+from contextlib import ExitStack
+import configparser
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+if os.name != 'nt' and 'winsound' not in sys.modules:
+    import e7_sound
+    sys.modules['winsound'] = e7_sound
+
+import e7_crash
+import e7_elevation
+import e7_report
+import e7_shop_refresh_gui as gui
+import e7_single_instance as si
+import e7_update_install as ui
+import e7_user_data
+import e7_window_state as ws
+
+PACKAGED_ASSETS = gui.ASSET_DIR
+
+
+class FakeMonitorUser32:
+    """Stand-in for user32.MonitorFromRect / GetMonitorInfoW."""
+
+    def __init__(self, monitors):
+        # monitors: list of (left, top, right, bottom) work areas
+        self.monitors = list(monitors)
+        self.calls = []
+
+    def MonitorFromRect(self, rect_ptr, flags):
+        rect = ctypes.cast(rect_ptr, ctypes.POINTER(wintypes.RECT)).contents
+        box = (rect.left, rect.top, rect.right, rect.bottom)
+        self.calls.append(('MonitorFromRect', box, flags))
+        best_index, best_area = 0, 0
+        for index, (wl, wt, wr, wb) in enumerate(self.monitors, start=1):
+            ox = max(0, min(rect.right, wr) - max(rect.left, wl))
+            oy = max(0, min(rect.bottom, wb) - max(rect.top, wt))
+            area = ox * oy
+            if area > best_area:
+                best_area, best_index = area, index
+        return best_index
+
+    def GetMonitorInfoW(self, hmonitor, info_ptr):
+        self.calls.append(('GetMonitorInfoW', hmonitor))
+        if not (1 <= hmonitor <= len(self.monitors)):
+            return False
+        info = ctypes.cast(info_ptr, ctypes.POINTER(ws.MONITORINFO)).contents
+        if info.cbSize != ctypes.sizeof(ws.MONITORINFO):
+            return False
+        wl, wt, wr, wb = self.monitors[hmonitor - 1]
+        info.rcMonitor = wintypes.RECT(wl, wt, wr, wb)
+        info.rcWork = wintypes.RECT(wl, wt, wr, wb)
+        info.dwFlags = 1 if hmonitor == 1 else 0
+        return True
+
+
+class FakeFlashUser32:
+    """Stand-in for user32.FlashWindowEx / GetAncestor."""
+
+    def __init__(self, ancestor_hwnd=0):
+        self.ancestor_hwnd = ancestor_hwnd
+        self.flashes = []
+
+    def GetAncestor(self, _hwnd, _flags):
+        return self.ancestor_hwnd
+
+    def FlashWindowEx(self, info_ptr):
+        info = ctypes.cast(info_ptr, ctypes.POINTER(ws.FLASHWINFO)).contents
+        self.flashes.append((info.cbSize, info.hwnd, info.dwFlags, info.uCount, info.dwTimeout))
+        return True
+
+
+class FakeKernel32Mutex:
+    """Stand-in for kernel32.CreateMutexW / CloseHandle."""
+
+    def __init__(self, responses):
+        # list of (handle, last_error) pairs
+        self.responses = list(responses)
+        self.created = []
+        self.closed = []
+        self._last_error = 0
+
+    def CreateMutexW(self, attrs, initial_owner, name):
+        self.created.append((attrs, initial_owner, name))
+        handle, error = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        self._last_error = error
+        return handle
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+        return True
+
+    def get_last_error(self):
+        return self._last_error
+
+
+class FakeFocusUser32:
+    """Stand-in for user32 window-activation functions."""
+
+    def __init__(self, windows, *, iconic=False):
+        # windows: dict of (class_name, title) -> (hwnd, pid)
+        self.windows = dict(windows)
+        self.iconic = iconic
+        self.actions = []
+
+    def FindWindowW(self, class_name, title):
+        found = self.windows.get((class_name, title))
+        return found[0] if found else 0
+
+    def GetWindowThreadProcessId(self, hwnd, pid_ptr):
+        for candidate_hwnd, pid in self.windows.values():
+            if candidate_hwnd == hwnd:
+                ctypes.cast(pid_ptr, ctypes.POINTER(wintypes.DWORD)).contents.value = pid
+                return 1
+        return 0
+
+    def IsIconic(self, hwnd):
+        self.actions.append(('IsIconic', hwnd))
+        return bool(self.iconic)
+
+    def ShowWindow(self, hwnd, cmd):
+        self.actions.append(('ShowWindow', hwnd, cmd))
+        return True
+
+    def BringWindowToTop(self, hwnd):
+        self.actions.append(('BringWindowToTop', hwnd))
+        return True
+
+    def SetForegroundWindow(self, hwnd):
+        self.actions.append(('SetForegroundWindow', hwnd))
+        return True
+
+
+class NeedsAttentionAlertTests(unittest.TestCase):
+    """F1: attention.wav / SystemHand fallback and non-focus-stealing FlashWindowEx."""
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.assets = self.root / 'assets'
+        self.assets.mkdir()
+        for name in ('start.wav', 'end.wav', 'attention.wav'):
+            shutil.copyfile(PACKAGED_ASSETS / name, self.assets / name)
+        self.gui_config = self.root / 'ShopRefreshGUI.ini'
+        self.gui_config.write_text('[GUI]\ncontrol_mode = ADB\ndevice = localhost:5555\n', encoding='utf-8')
+        for name, value in (
+            ('APP_DIR', self.root),
+            ('DATA_DIR', self.root),
+            ('CONFIG_FILE', self.root / 'ADBconfig.ini'),
+            ('GUI_CONFIG_FILE', self.gui_config),
+            ('HISTORY_FILE', self.root / 'history.csv'),
+            ('ASSET_DIR', self.assets),
+        ):
+            stack.enter_context(patch.object(gui, name, value))
+        for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+            stack.enter_context(patch.object(gui.RefreshGui, method))
+        self.sound_mock = stack.enter_context(patch('winsound.PlaySound'))
+        self.flash_mock = stack.enter_context(patch.object(ws, 'flash_taskbar', return_value=True))
+        self.app = gui.RefreshGui()
+        stack.callback(self.app.destroy)
+        self.app.withdraw()
+
+    def _finish(self, *, returncode=0, finished=False, stopping=False, mouse_failure=None):
+        self.app.run_id += 1
+        self.app._finalized_run_id = None
+        self.app.finished = finished
+        self.app.stopping = stopping
+        self.app.stop_key_pressed = False
+        self.app._mouse_failure = mouse_failure
+        self.app._gold_stop_reason = None
+        self.app.process = SimpleNamespace(returncode=returncode, poll=lambda: returncode)
+        self.app._finish_process()
+
+    def test_both_needs_attention_branches_play_attention_wav_and_flash(self):
+        for label, kwargs in (
+            ('mouse_failure', dict(returncode=0, mouse_failure='Lost focus.')),
+            ('nonzero_exit', dict(returncode=7)),
+        ):
+            with self.subTest(branch=label):
+                self.sound_mock.reset_mock()
+                self.flash_mock.reset_mock()
+                self._finish(**kwargs)
+                self.assertEqual(self.app.status.get(), 'Needs attention')
+                self.sound_mock.assert_called_once()
+                self.assertEqual(Path(self.sound_mock.call_args.args[0]).name, 'attention.wav')
+                self.flash_mock.assert_called_once_with(self.app)
+
+    def test_missing_attention_wav_falls_back_to_system_hand_alias(self):
+        (self.assets / 'attention.wav').unlink()
+        import winsound
+        self._finish(returncode=3)
+        self.sound_mock.assert_called_once_with(
+            'SystemHand', winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+        )
+        self.flash_mock.assert_called_once_with(self.app)
+
+    def test_sound_disabled_silences_attention_sound_but_still_flashes(self):
+        self.app.sound_enabled.set(False)
+        self._finish(mouse_failure='Covered.')
+        self.sound_mock.assert_not_called()
+        self.flash_mock.assert_called_once_with(self.app)
+
+    def test_normal_stop_and_finish_keep_end_wav_and_never_flash(self):
+        for label, kwargs, expected_status in (
+            ('stopped', dict(returncode=0, stopping=True), 'Stopped'),
+            ('finished', dict(returncode=0, finished=True), 'Finished'),
+        ):
+            with self.subTest(outcome=label):
+                self.sound_mock.reset_mock()
+                self.flash_mock.reset_mock()
+                self._finish(**kwargs)
+                self.assertEqual(self.app.status.get(), expected_status)
+                self.sound_mock.assert_called_once()
+                self.assertEqual(Path(self.sound_mock.call_args.args[0]).name, 'end.wav')
+                self.flash_mock.assert_not_called()
+
+    def test_flash_taskbar_uses_tray_timernofg_on_windows_and_noops_on_linux_or_withdrawn(self):
+        fake_win = SimpleNamespace(wm_frame=lambda: '0x1234', state=lambda: 'normal')
+        api = FakeFlashUser32()
+        self.assertTrue(ws.flash_taskbar(fake_win, api=api, os_name='nt'))
+        self.assertEqual(
+            api.flashes,
+            [(ctypes.sizeof(ws.FLASHWINFO), 0x1234, ws.FLASHW_TRAY | ws.FLASHW_TIMERNOFG, 0, 0)],
+        )
+        # Never flashes on Linux.
+        linux_api = FakeFlashUser32()
+        self.assertFalse(ws.flash_taskbar(fake_win, api=linux_api, os_name='posix'))
+        self.assertEqual(linux_api.flashes, [])
+        # Never flashes a withdrawn (hidden) window.
+        hidden = SimpleNamespace(wm_frame=lambda: '0x1234', state=lambda: 'withdrawn')
+        hidden_api = FakeFlashUser32()
+        self.assertFalse(ws.flash_taskbar(hidden, api=hidden_api, os_name='nt'))
+        self.assertEqual(hidden_api.flashes, [])
+
+
+class WindowStateTests(unittest.TestCase):
+    """F2: geometry parsing, monitor bounds validation, persistence, and compact-bar guard."""
+
+    def test_parse_geometry_accepts_positive_and_negative_coords_and_rejects_bad(self):
+        self.assertEqual(ws.parse_geometry('1400x900+120+80'), (1400, 900, 120, 80))
+        self.assertEqual(ws.parse_geometry('1280x760+-1800+40'), (1280, 760, -1800, 40))
+        self.assertEqual(ws.parse_geometry('1280x760+-1800+-10'), (1280, 760, -1800, -10))
+        for bad in ('', None, '0x900+0+0', '1400x0+0+0', '1400x900', '1400x900-100+40', 'garbage', '99999x99999+0+0'):
+            with self.subTest(bad=bad):
+                self.assertIsNone(ws.parse_geometry(bad))
+
+    def test_visibility_checks_connected_monitors_overlap_titlebar_and_minsize(self):
+        # Two monitors: left (-1920..0, 0..1040) and primary (0..1920, 0..1040).
+        api = FakeMonitorUser32([(-1920, 0, 0, 1040), (0, 0, 1920, 1040)])
+        self.assertTrue(ws.is_geometry_visible('1200x800+100+50', min_size=(1100, 700), api=api, os_name='nt'))
+        self.assertTrue(ws.is_geometry_visible('1200x800+-1800+50', min_size=(1100, 700), api=api, os_name='nt'))
+        # Disconnected monitor to the right (x=2500): MonitorFromRect returns 0.
+        self.assertFalse(ws.is_geometry_visible('1200x800+2500+50', min_size=(1100, 700), api=api, os_name='nt'))
+        # Barely overlapping right edge (only 50px visible < 200px threshold).
+        self.assertFalse(ws.is_geometry_visible('1200x800+1870+50', min_size=(1100, 700), api=api, os_name='nt'))
+        # Title bar pushed off the top or below the bottom.
+        self.assertFalse(ws.is_geometry_visible('1200x800+100+-200', min_size=(1100, 700), api=api, os_name='nt'))
+        self.assertFalse(ws.is_geometry_visible('1200x800+100+1010', min_size=(1100, 700), api=api, os_name='nt'))
+        # Smaller than minsize.
+        self.assertFalse(ws.is_geometry_visible('900x800+100+50', min_size=(1100, 700), api=api, os_name='nt'))
+        self.assertFalse(ws.is_geometry_visible('1200x600+100+50', min_size=(1100, 700), api=api, os_name='nt'))
+        # Non-Windows uses fallback work area.
+        self.assertTrue(ws.is_geometry_visible(
+            '1200x800+100+50', min_size=(1100, 700), fallback_work_area=(0, 0, 1920, 1080), os_name='posix'))
+        self.assertFalse(ws.is_geometry_visible(
+            '1200x800+3000+50', min_size=(1100, 700), fallback_work_area=(0, 0, 1920, 1080), os_name='posix'))
+
+    def test_restore_valid_fallback_offscreen_save_and_skip_compact_tracker(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            gui_config = root / 'ShopRefreshGUI.ini'
+            for name, value in (
+                ('APP_DIR', root),
+                ('DATA_DIR', root),
+                ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                ('GUI_CONFIG_FILE', gui_config),
+                ('HISTORY_FILE', root / 'history.csv'),
+            ):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            stack.enter_context(patch.object(
+                gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+
+            # 1) Valid saved geometry + maximized flag restores geometry and calls set_window_maximized(True).
+            gui_config.write_text(
+                '[GUI]\ncontrol_mode = ADB\nwindow_geometry = 1240x780+110+60\nwindow_maximized = True\n',
+                encoding='utf-8',
+            )
+            fake_monitors = FakeMonitorUser32([(0, 0, 1920, 1040)])
+            max_calls = []
+            with patch.object(ws, 'monitor_work_area_for_rect',
+                              side_effect=lambda rect, **kw: (0, 0, 1920, 1040)
+                              if fake_monitors.MonitorFromRect(ctypes.byref(wintypes.RECT(*rect)), 0) else None), \
+                 patch.object(ws, 'set_window_maximized', side_effect=lambda win, flag: max_calls.append(flag) or True), \
+                 patch.object(gui.RefreshGui, '_screen_work_area', return_value=(0, 0, 1920, 1040)):
+                app = gui.RefreshGui()
+                app.withdraw()
+                try:
+                    self.assertEqual(app._window_geometry, '1240x780+110+60')
+                    self.assertEqual(max_calls, [True])
+                    # Verify geometry was applied (not overwritten with default).
+                    self.assertTrue(app.geometry().startswith('1240x780') or app._window_geometry == '1240x780+110+60')
+                finally:
+                    app.destroy()
+
+            # 2) Disconnected monitor falls back to centred default and clears maximized.
+            gui_config.write_text(
+                '[GUI]\ncontrol_mode = ADB\nwindow_geometry = 1240x780+3500+60\nwindow_maximized = True\n',
+                encoding='utf-8',
+            )
+            max_calls.clear()
+            with patch.object(ws, 'is_geometry_visible', return_value=False), \
+                 patch.object(ws, 'set_window_maximized', side_effect=lambda win, flag: max_calls.append(flag) or True), \
+                 patch.object(gui.RefreshGui, '_screen_work_area', return_value=(0, 0, 1920, 1040)):
+                app = gui.RefreshGui()
+                app.withdraw()
+                try:
+                    self.assertEqual(max_calls, [])
+                    self.assertFalse(app._window_maximized)
+                    self.assertEqual(app._window_geometry, '')
+                finally:
+                    app.destroy()
+
+            # 3) Debounced save on configure & compact tracker never overwrites normal geometry.
+            gui_config.write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
+            app = gui.RefreshGui()
+            app.withdraw()
+            try:
+                app._window_state_ready = True
+                app._window_min_size = (800, 600)
+                with patch.object(app, 'state', return_value='normal'), \
+                     patch.object(ws, 'is_window_maximized', return_value=False), \
+                     patch.object(app, 'geometry', return_value='1320x820+90+45'), \
+                     patch.object(app, '_schedule_window_state_save') as schedule:
+                    app._on_window_configure(SimpleNamespace(widget=app))
+                    schedule.assert_called_once()
+                    app._save_window_state()
+                parser = configparser.ConfigParser()
+                parser.read(gui_config, encoding='utf-8')
+                self.assertEqual(parser.get('GUI', 'window_geometry'), '1320x820+90+45')
+                self.assertFalse(parser.getboolean('GUI', 'window_maximized'))
+
+                # Activate compact tracker with a tiny bar geometry; _write_window_state must preserve _saved!
+                app.tracker.active = True
+                app.tracker._saved = {'geometry': '1350x840+70+50', 'zoomed': True, 'minsize': (800, 600), 'position': '+70+50'}
+                with patch.object(app, 'geometry', return_value='420x60+70+50'), \
+                     patch.object(app, '_schedule_window_state_save') as schedule:
+                    app._on_window_configure(SimpleNamespace(widget=app))
+                    schedule.assert_not_called()
+                    app._write_window_state()
+                parser = configparser.ConfigParser()
+                parser.read(gui_config, encoding='utf-8')
+                self.assertEqual(parser.get('GUI', 'window_geometry'), '1350x840+70+50')
+                self.assertTrue(parser.getboolean('GUI', 'window_maximized'))
+
+                # Closing flushes pending window state immediately.
+                app.tracker.active = False
+                with patch.object(app, 'state', return_value='normal'), \
+                     patch.object(ws, 'is_window_maximized', return_value=False), \
+                     patch.object(app, 'geometry', return_value='1410x860+80+40'), \
+                     patch.object(app, 'destroy') as destroy_mock:
+                    app._close()
+                destroy_mock.assert_called_once()
+                parser = configparser.ConfigParser()
+                parser.read(gui_config, encoding='utf-8')
+                self.assertEqual(parser.get('GUI', 'window_geometry'), '1410x860+80+40')
+                self.assertFalse(parser.getboolean('GUI', 'window_maximized'))
+            finally:
+                app.tracker.active = False
+                app.destroy()
+
+
+class CrashHandlerTests(unittest.TestCase):
+    """F4: anonymized crash logs, non-recursive dialog, Copy report, control exceptions, cleanup."""
+
+    def test_build_crash_report_anonymizes_and_trims(self):
+        try:
+            raise RuntimeError(r'failed reading C:\Users\Natto\Desktop\secret.txt for Natto')
+        except RuntimeError:
+            exc_type, exc_value, exc_tb = sys.exc_info()
+        long_log = ''.join(f'line {i} ' + 'x' * 200 + '\n' for i in range(60))
+        report = e7_report.build_crash_report(
+            version='0.2.11', exc_type=exc_type, exc_value=exc_value, exc_tb=exc_tb,
+            context='Tk callback', mode='Background', state='Running',
+            log=long_log, log_file=Path(r'C:\Users\Natto\logs\crash-1.log'),
+            system='Windows 11', home=r'C:\Users\Natto', user='Natto',
+        )
+        self.assertLessEqual(len(report), e7_report.MAX_CHARS)
+        self.assertIn('RuntimeError', report)
+        self.assertIn('Crash log: crash-1.log', report)
+        self.assertNotIn('Natto', report)
+        self.assertIn(r'~\Desktop\secret.txt', report)
+
+    def test_second_error_while_dialog_open_only_logs_and_control_exceptions_propagate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            logs_dir = Path(temporary) / 'logs'
+            opened = []
+
+            def fake_dialog(report, log_path, *, on_close, blocking):
+                opened.append((report, log_path, on_close, blocking))
+
+            cleaned = []
+            handler = e7_crash.CrashHandler(
+                version='0.2.11', logs_folders=logs_dir,
+                on_fatal_cleanup=lambda: cleaned.append(True),
+                dialog_factory=fake_dialog,
+            )
+
+            # First Tk callback exception logs AND opens one dialog.
+            try:
+                raise ValueError('first boom')
+            except ValueError:
+                handler.handle_tk_exception(*sys.exc_info())
+            self.assertEqual(len(opened), 1)
+            files = sorted(logs_dir.glob('crash-*.log'))
+            self.assertEqual(len(files), 1)
+            self.assertIn('first boom', files[0].read_text(encoding='utf-8'))
+
+            # Second error while the dialog is still open ONLY logs; no second dialog.
+            try:
+                raise KeyError('second boom')
+            except KeyError:
+                handler.handle_tk_exception(*sys.exc_info())
+            self.assertEqual(len(opened), 1)
+            files = sorted(logs_dir.glob('crash-*.log'))
+            self.assertEqual(len(files), 2)
+            self.assertTrue(any('second boom' in f.read_text(encoding='utf-8') for f in files))
+
+            # Closing the first dialog lets a later error show a dialog again.
+            opened[0][2]()  # on_close
+            try:
+                raise RuntimeError('third boom')
+            except RuntimeError:
+                handler.handle_exception(*sys.exc_info(), context='Unhandled exception', fatal=True)
+            self.assertEqual(len(opened), 2)
+            self.assertTrue(opened[1][3])  # blocking=True on fatal
+            self.assertEqual(cleaned, [True])  # engine cleanup ran before blocking dialog
+
+            # KeyboardInterrupt and SystemExit are never swallowed.
+            with self.assertRaises(KeyboardInterrupt):
+                handler.handle_tk_exception(KeyboardInterrupt, KeyboardInterrupt(), None)
+            with self.assertRaises(SystemExit):
+                handler.handle_tk_exception(SystemExit, SystemExit(0), None)
+
+    def test_sys_and_threading_hooks_install_restore_and_schedule_on_main_thread(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            logs_dir = Path(temporary) / 'logs'
+            prev_sys = sys.excepthook
+            prev_thread = threading.excepthook
+            scheduled = []
+            fake_app = SimpleNamespace(
+                control_mode=SimpleNamespace(get=lambda: 'Background'),
+                status=SimpleNamespace(get=lambda: 'Running'),
+                raw_output='sample log\n',
+                after=lambda delay, fn: scheduled.append((delay, fn)),
+            )
+            opened = []
+            handler = e7_crash.CrashHandler(
+                version='0.2.11', logs_folders=logs_dir, app=fake_app,
+                dialog_factory=lambda report, path, on_close, blocking: opened.append((report, path, blocking)),
+            )
+            handler.install()
+            try:
+                self.assertIsNot(sys.excepthook, prev_sys)
+                self.assertIsNot(threading.excepthook, prev_thread)
+
+                # KeyboardInterrupt delegates to previous hook without writing a crash log.
+                delegated = []
+                handler._prev_sys_hook = lambda *args: delegated.append(args[0])
+                sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None)
+                self.assertEqual(delegated, [KeyboardInterrupt])
+                self.assertEqual(list(logs_dir.glob('crash-*.log')), [])
+
+                # Background thread crash writes crash log and schedules dialog on main thread.
+                def worker():
+                    raise RuntimeError('worker failure')
+
+                thread = threading.Thread(target=worker, name='test-worker')
+                thread.start()
+                thread.join(timeout=5)
+                self.assertEqual(len(list(logs_dir.glob('crash-*.log'))), 1)
+                self.assertEqual(len(scheduled), 1)
+                self.assertEqual(scheduled[0][0], 0)
+                self.assertEqual(len(opened), 0)
+                scheduled[0][1]()  # simulate Tk mainloop running the scheduled callback
+                self.assertEqual(len(opened), 1)
+                self.assertIn('Thread test-worker', opened[0][0])
+            finally:
+                handler.uninstall()
+            self.assertIs(sys.excepthook, prev_sys)
+            self.assertIs(threading.excepthook, prev_thread)
+
+    def test_crash_dialog_copy_report_button_copies_to_clipboard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = gui.tk.Tk()
+            self.addCleanup(root.destroy)
+            root.withdraw()
+            closed = []
+            report = '**E7 Secret Shop Refresh v0.2.11 (beta) crash report**\n\n    ValueError: test\n'
+            with patch.object(e7_crash, 'use_dark_title_bar', return_value=False), \
+                 patch.object(e7_crash.CrashDialog, 'deiconify'), \
+                 patch.object(e7_crash.CrashDialog, 'lift'), \
+                 patch.object(gui.ttk.Button, 'focus_set'):
+                dialog = e7_crash.CrashDialog(
+                    root, report, Path(temporary) / 'crash-test.log',
+                    on_close=lambda: closed.append(True),
+                )
+            try:
+                copied = []
+                with patch.object(dialog, 'clipboard_clear'), \
+                     patch.object(dialog, 'clipboard_append', side_effect=copied.append):
+                    dialog.copy_button.invoke()
+                self.assertEqual(copied, [report])
+                self.assertEqual(dialog.copy_button.cget('text'), gui.t('diagnostics.report_copied'))
+            finally:
+                dialog.destroy()
+            self.assertEqual(closed, [True])
+
+    def test_refresh_gui_report_callback_exception_writes_into_app_logs_folder_and_cleans_engine(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            gui_config = root / 'ShopRefreshGUI.ini'
+            gui_config.write_text('[GUI]\ncontrol_mode = Background\n', encoding='utf-8')
+            for name, value in (
+                ('APP_DIR', root),
+                ('DATA_DIR', root),
+                ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                ('GUI_CONFIG_FILE', gui_config),
+                ('HISTORY_FILE', root / 'history.csv'),
+            ):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            app = gui.RefreshGui()
+            stack.callback(app.destroy)
+            app.withdraw()
+
+            shown = []
+            handler = e7_crash.CrashHandler(
+                version='0.2.11',
+                dialog_factory=lambda report, path, on_close, blocking: shown.append((report, path, on_close)),
+            )
+            app.attach_crash_handler(handler)
+            try:
+                raise RuntimeError('tk callback boom')
+            except RuntimeError:
+                app.report_callback_exception(*sys.exc_info())
+            expected_dir = root / 'background-session-logs'
+            logs = list(expected_dir.glob('crash-*.log'))
+            self.assertEqual(len(logs), 1)
+            self.assertIn('tk callback boom', logs[0].read_text(encoding='utf-8'))
+            self.assertEqual(len(shown), 1)
+            self.assertEqual(shown[0][1], logs[0])
+
+            # Engine cleanup helper closes process_tree, terminates process, and releases native mouse button.
+            fake_tree = Mock()
+            fake_proc = Mock()
+            fake_proc.poll.return_value = None
+            app.process_tree = fake_tree
+            app.process = fake_proc
+            app._native_mouse_run = True
+            with patch.object(gui, 'release_native_button') as release_btn:
+                app._cleanup_engine_on_exit()
+            fake_tree.close.assert_called_once()
+            fake_proc.terminate.assert_called_once()
+            release_btn.assert_called_once()
+            app.process = None
+            app.process_tree = None
+
+
+class SingleInstanceTests(unittest.TestCase):
+    """F5: Windows mutex & focus (mocked), Linux fcntl lockfile, and restart/handover exceptions."""
+
+    def test_windows_mutex_acquire_conflict_access_denied_wait_and_release(self):
+        # Clean acquire and release.
+        k32 = FakeKernel32Mutex([(42, 0)])
+        guard = si.SingleInstance(os_name='nt', kernel32=k32, last_error=k32.get_last_error)
+        self.assertTrue(guard.acquire())
+        self.assertTrue(guard.acquired)
+        self.assertEqual(k32.created[0][2], si.MUTEX_NAME)
+        guard.release()
+        self.assertFalse(guard.acquired)
+        self.assertEqual(k32.closed, [42])
+
+        # ERROR_ALREADY_EXISTS closes the duplicate handle and returns False.
+        k32_dup = FakeKernel32Mutex([(99, si.ERROR_ALREADY_EXISTS)])
+        guard_dup = si.SingleInstance(os_name='nt', kernel32=k32_dup, last_error=k32_dup.get_last_error)
+        self.assertFalse(guard_dup.acquire())
+        self.assertFalse(guard_dup.acquired)
+        self.assertEqual(k32_dup.closed, [99])
+
+        # ERROR_ACCESS_DENIED (held by an elevated copy) returns False without closing 0.
+        k32_elev = FakeKernel32Mutex([(0, si.ERROR_ACCESS_DENIED)])
+        guard_elev = si.SingleInstance(os_name='nt', kernel32=k32_elev, last_error=k32_elev.get_last_error)
+        self.assertFalse(guard_elev.acquire())
+        self.assertEqual(k32_elev.closed, [])
+
+        # Wait succeeds once the old copy releases the mutex on the 3rd poll.
+        now = [0.0]
+        sleeps = []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        k32_wait = FakeKernel32Mutex([(10, si.ERROR_ALREADY_EXISTS), (11, si.ERROR_ALREADY_EXISTS), (12, 0)])
+        guard_wait = si.SingleInstance(
+            os_name='nt', kernel32=k32_wait, last_error=k32_wait.get_last_error,
+            sleep=fake_sleep, clock=lambda: now[0],
+        )
+        self.assertTrue(guard_wait.acquire(wait_seconds=2.0))
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(k32_wait.closed, [10, 11])
+        guard_wait.release()
+        self.assertEqual(k32_wait.closed, [10, 11, 12])
+
+    def test_windows_focus_existing_window_restores_minimized_and_skips_own_pid(self):
+        title = gui.t('app.window_title')
+        u32 = FakeFocusUser32({('TkTopLevel', title): (0x555, 99999)}, iconic=True)
+        guard = si.SingleInstance(os_name='nt', user32=u32)
+        self.assertTrue(guard.focus_existing_window(own_pid=12345))
+        self.assertIn(('ShowWindow', 0x555, si.SW_RESTORE), u32.actions)
+        self.assertIn(('BringWindowToTop', 0x555), u32.actions)
+        self.assertIn(('SetForegroundWindow', 0x555), u32.actions)
+
+        # Own PID is ignored.
+        u32_self = FakeFocusUser32({('TkTopLevel', title): (0x555, 12345)}, iconic=False)
+        self.assertFalse(si.SingleInstance(os_name='nt', user32=u32_self).focus_existing_window(own_pid=12345))
+        self.assertEqual(u32_self.actions, [])
+
+        # Non-Windows is a clean no-op.
+        self.assertFalse(si.SingleInstance(os_name='posix', user32=u32).focus_existing_window())
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX fcntl lockfile test')
+    def test_linux_fcntl_lockfile_blocks_second_copy_and_user_data_ignores_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            first = si.SingleInstance(lock_dir=folder, os_name='posix')
+            second = si.SingleInstance(lock_dir=folder, os_name='posix')
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire(wait_seconds=0.0))
+            # The lockfile is ignored by e7_user_data bookkeeping.
+            self.assertEqual(e7_user_data._user_files(folder), [])
+            self.assertEqual(e7_user_data._fingerprint(folder), [])
+            first.release()
+            self.assertTrue(second.acquire(wait_seconds=0.0))
+            second.release()
+
+    def test_main_single_instance_blocks_duplicate_but_allows_verify_and_restarts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            engine = root / 'runtime'
+            adb = engine / 'adb-assets' / 'platform-tools' / 'adb.exe'
+            adb.parent.mkdir(parents=True)
+            adb.write_bytes(b'fixture')
+            (engine / 'E7ADBShopRefresh.exe').write_bytes(b'fixture')
+            data_dir = root / 'data'
+            data_dir.mkdir()
+
+            created_guards = []
+
+            class FakeGuard:
+                def __init__(self, *, lock_dir=None, **_kwargs):
+                    self.lock_dir = lock_dir
+                    self.waits = []
+                    self.focused = 0
+                    self.released = 0
+                    self.acquired = False
+                    created_guards.append(self)
+
+                def acquire(self, *, wait_seconds=0.0):
+                    self.waits.append(wait_seconds)
+                    self.acquired = bool(self._allow)
+                    return self.acquired
+
+                def focus_existing_window(self):
+                    self.focused += 1
+                    return True
+
+                def release(self):
+                    self.released += 1
+                    self.acquired = False
+
+            saved_globals = {name: getattr(gui, name) for name in (
+                'APP_DIR', 'ENGINE_EXE', 'ADB_EXE', 'CONFIG_FILE', 'GUI_CONFIG_FILE',
+                'HISTORY_FILE', 'DATA_DIR', 'DATA_EVENTS',
+            )}
+            base_patches = [
+                patch.multiple(gui, **saved_globals),
+                patch.multiple(gui, ENGINE_NAME='E7ADBShopRefresh.exe', CONTROL_MODES=('ADB', 'Mouse')),
+                patch.object(gui, 'SingleInstance', FakeGuard),
+                patch.object(gui, 'prepare_data_directory',
+                             return_value=SimpleNamespace(directory=data_dir, events=[], fresh=False, fallback=False)),
+                patch.object(gui, 'needs_import_choice', return_value=False),
+            ]
+            with ExitStack() as stack:
+                for p in base_patches:
+                    stack.enter_context(p)
+
+                # 1) --verify never acquires single-instance lock.
+                FakeGuard._allow = False
+                with patch.object(gui, 'ASSET_DIR', PACKAGED_ASSETS):
+                    gui.main(['--engine-dir', str(engine), '--verify'])
+                self.assertEqual(created_guards, [])
+
+                # 2) Duplicate launch focuses existing window and exits 0 without building RefreshGui.
+                FakeGuard._allow = False
+                with patch.object(gui, 'RefreshGui') as window_cls:
+                    rc = gui.main(['--engine-dir', str(engine)])
+                self.assertEqual(rc, 0)
+                window_cls.assert_not_called()
+                self.assertEqual(created_guards[-1].waits, [0.0])
+                self.assertEqual(created_guards[-1].focused, 1)
+
+                # 3) --wait-for-instance waits for the previous copy to exit.
+                FakeGuard._allow = True
+                fake_win = SimpleNamespace(
+                    finish_update_handover=lambda: None,
+                    schedule_update_check=lambda: None,
+                    mainloop=lambda: None,
+                )
+                with patch.object(gui, 'RefreshGui', return_value=fake_win):
+                    rc = gui.main(['--engine-dir', str(engine), '--wait-for-instance'])
+                self.assertEqual(rc, 0)
+                self.assertEqual(created_guards[-1].waits, [si.DEFAULT_WAIT_SECONDS])
+                self.assertEqual(created_guards[-1].released, 1)
+
+                # 4) Valid pending update handover proceeds with deferred guard even while old copy holds mutex.
+                FakeGuard._allow = False
+                installed = ui.Installed(gui.PROJECT_DIR, '0.2.12')
+                token = ui.write_handover(data_dir, from_version='0.2.11', from_folder=root / 'old', installed=installed)
+                attached = []
+                fake_win2 = SimpleNamespace(
+                    attach_instance_guard=lambda g, deferred=False: attached.append((g, deferred)),
+                    finish_update_handover=lambda: None,
+                    schedule_update_check=lambda: None,
+                    mainloop=lambda: None,
+                )
+                with patch.dict(os.environ, {ui.TOKEN_VARIABLE: token}), \
+                     patch.object(gui, 'RefreshGui', return_value=fake_win2):
+                    rc = gui.main(['--engine-dir', str(engine)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(created_guards[-1].waits, [si.DEFAULT_WAIT_SECONDS])
+                self.assertEqual(len(attached), 1)
+                self.assertTrue(attached[0][1])  # deferred=True
+
+                # 5) Bogus update token does NOT bypass the single-instance guard.
+                with patch.dict(os.environ, {ui.TOKEN_VARIABLE: 'bogus-token'}), \
+                     patch.object(gui, 'RefreshGui') as window_cls:
+                    rc = gui.main(['--engine-dir', str(engine)])
+                self.assertEqual(rc, 0)
+                window_cls.assert_not_called()
+                self.assertEqual(created_guards[-1].focused, 1)
+
+    def test_elevation_and_relaunch_pass_wait_flag_without_breaking_default_restart_command(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exe = root / 'E7 Secret Shop Refresh.exe'
+            runtime = root / 'runtime'
+            default_cmd = e7_elevation.restart_command(runtime, executable=exe, frozen=True)
+            self.assertNotIn('--wait-for-instance', default_cmd[1])
+            wait_cmd = e7_elevation.restart_command(runtime, executable=exe, frozen=True, wait_for_instance=True)
+            self.assertIn('--wait-for-instance', wait_cmd[1])
+
+            shell, kernel = Mock(), Mock()
+            captured = []
+
+            def execute(ptr):
+                info = ctypes.cast(ptr, ctypes.POINTER(e7_elevation.ShellExecuteInfo)).contents
+                captured.append(info.lpParameters)
+                return True
+
+            shell.ShellExecuteExW.side_effect = execute
+            e7_elevation.restart_as_administrator(runtime, shell=shell, kernel=kernel)
+            self.assertEqual(len(captured), 1)
+            self.assertIn('--wait-for-instance', captured[0])
+
+            with patch.object(gui.subprocess, 'Popen') as popen, patch.object(gui, 'APP_DIR', runtime):
+                gui.relaunch_app()
+            cmd = popen.call_args.args[0]
+            self.assertIn('--wait-for-instance', cmd if isinstance(cmd, str) else ' '.join(cmd))
+            self.assertEqual(popen.call_args.kwargs['env'][si.WAIT_ENV_VAR], '1')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

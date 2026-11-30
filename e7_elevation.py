@@ -23,7 +23,7 @@ class ShellExecuteInfo(ctypes.Structure):
     ]
 
 
-def restart_command(engine_directory, *, executable=None, frozen=None, script=None):
+def restart_command(engine_directory, *, executable=None, frozen=None, script=None, wait_for_instance=False):
     """Explicit paths only: do not replay session/verification CLI arguments."""
     executable = Path(executable or sys.executable).resolve()
     frozen = getattr(sys, 'frozen', False) if frozen is None else frozen
@@ -38,13 +38,15 @@ def restart_command(engine_directory, *, executable=None, frozen=None, script=No
     else:
         directory = executable.parent
     arguments += ['--engine-dir', str(Path(engine_directory).resolve())]
+    if wait_for_instance:
+        arguments.append('--wait-for-instance')
     return str(executable), subprocess.list2cmdline(arguments), str(directory)
 
 
 def restart_as_administrator(engine_directory, *, parent=None, shell=None, kernel=None,
                              last_error=None, command=None):
     """Request runas, raising on cancellation/failure. Close our process handle."""
-    executable, parameters, directory = command or restart_command(engine_directory)
+    executable, parameters, directory = command or restart_command(engine_directory, wait_for_instance=True)
     shell = shell or ctypes.WinDLL('shell32', use_last_error=True)
     kernel = kernel or ctypes.WinDLL('kernel32', use_last_error=True)
     last_error = last_error or ctypes.get_last_error

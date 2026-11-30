@@ -45,6 +45,9 @@ from e7_windows_capture import WindowsCapture
 from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_DIR_VARIABLE, needs_import_choice,
                           find_older_installs, default_search_roots, record_fresh_start, import_older_install,
                           has_user_data, ImportRefused, default_data_directory)
+import e7_window_state as window_state
+from e7_crash import CrashHandler
+from e7_single_instance import DEFAULT_WAIT_SECONDS, SingleInstance, WAIT_ENV_VAR
 
 PROJECT_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 # Windows uses the installed player folder; elsewhere the source folder is the engine.
@@ -396,17 +399,18 @@ def relaunch_app():
     # A one-file build unpacks itself to a temporary folder and deletes it on exit.
     # Without this the new copy reuses this copy's folder and fails once it is gone.
     environment = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')
+    environment[WAIT_ENV_VAR] = '1'
     # A relative E7_DATA_DIR would resolve against the new copy's working folder.
     if DATA_DIR is not None and (os.environ.get('E7_DATA_DIR') or '').strip():
         environment['E7_DATA_DIR'] = str(Path(DATA_DIR).absolute())
     if os.name == 'nt':
-        executable, arguments, directory = restart_command(APP_DIR)
+        executable, arguments, directory = restart_command(APP_DIR, wait_for_instance=True)
         subprocess.Popen(f'"{executable}" {arguments}', cwd=directory, close_fds=True, env=environment)
         return
     script = Path(__file__).resolve()
     command = [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, str(script)]
-    subprocess.Popen([*command, '--engine-dir', str(Path(APP_DIR).resolve())], cwd=str(script.parent),
-                     start_new_session=True, close_fds=True, env=environment)
+    subprocess.Popen([*command, '--engine-dir', str(Path(APP_DIR).resolve()), '--wait-for-instance'],
+                     cwd=str(script.parent), start_new_session=True, close_fds=True, env=environment)
 
 
 def offer_older_settings(data_dir):
@@ -542,6 +546,16 @@ class RefreshGui(tk.Tk):
         self._layout_job = None
         self._icon_job = None
         self._native_icons = None
+        self._window_geometry = ''
+        self._window_maximized = False
+        self._default_window_geometry = ''
+        self._window_min_size = (1, 1)
+        self._persisted_window_state = ('', False)
+        self._window_state_job = None
+        self._window_state_ready = False
+        self._crash_handler = None
+        self._instance_guard = None
+        self._deferred_instance_guard = False
         self._finalized_run_id = None
         self.stop_key_pressed = False
         self.sound_enabled = tk.BooleanVar(value=True)
@@ -660,6 +674,9 @@ class RefreshGui(tk.Tk):
         self._update_home_ui_hint()
         self._load_icon()
         self._fit_initial_window()
+        self._persisted_window_state = (self._window_geometry, bool(self._window_maximized))
+        self.bind('<Configure>', self._on_window_configure, add='+')
+        self.after_idle(self._enable_window_state_tracking)
         self.bind('<Map>', self._schedule_native_icon, add='+')
         self._schedule_native_icon()
         if self.control_mode.get() == 'ADB':
@@ -761,8 +778,200 @@ class RefreshGui(tk.Tk):
         height = min(self._dp(940), screen_height - margin * 2 - self._dp(32))
         # Small work areas remain usable through scrolling rather than a minimum
         # window size that extends beyond the monitor.
-        self.minsize(min(self._dp(1100), width), min(self._dp(700), height))
-        self.geometry(f"{width}x{height}+{left + (screen_width-width)//2}+{top + margin}")
+        min_w, min_h = min(self._dp(1100), width), min(self._dp(700), height)
+        self.minsize(min_w, min_h)
+        default_geometry = f"{width}x{height}+{left + (screen_width-width)//2}+{top + margin}"
+        self._default_window_geometry = default_geometry
+        self._window_min_size = (min_w, min_h)
+        saved_geometry = getattr(self, '_window_geometry', '')
+        saved_maximized = bool(getattr(self, '_window_maximized', False))
+        work_area = (left, top, left + screen_width, top + screen_height)
+        if saved_geometry and window_state.is_geometry_visible(
+                saved_geometry, min_size=(min_w, min_h), fallback_work_area=work_area):
+            self.geometry(saved_geometry)
+            if saved_maximized:
+                window_state.set_window_maximized(self, True)
+        else:
+            self.geometry(default_geometry)
+            if saved_geometry:
+                self._window_geometry = ''
+                self._window_maximized = False
+            elif saved_maximized:
+                window_state.set_window_maximized(self, True)
+
+    def _enable_window_state_tracking(self):
+        self._window_state_ready = True
+
+    def _capture_window_state(self):
+        """Record normal-state geometry and maximized flag; never reads the compact bar."""
+        tracker = getattr(self, 'tracker', None)
+        if tracker is not None and tracker.active:
+            saved = getattr(tracker, '_saved', None)
+            if isinstance(saved, dict):
+                saved_geom = saved.get('geometry', '')
+                if window_state.parse_geometry(saved_geom) is not None:
+                    self._window_geometry = saved_geom
+                self._window_maximized = bool(saved.get('zoomed', False))
+            return self._window_geometry, bool(self._window_maximized)
+        try:
+            state = self.state()
+        except tk.TclError:
+            return self._window_geometry, bool(self._window_maximized)
+        if state in ('withdrawn', 'iconic'):
+            return self._window_geometry, bool(self._window_maximized)
+        if window_state.is_window_maximized(self):
+            self._window_maximized = True
+            if not self._window_geometry and getattr(self, '_default_window_geometry', ''):
+                self._window_geometry = self._default_window_geometry
+            return self._window_geometry, True
+        if state == 'normal':
+            try:
+                geometry = self.geometry()
+            except tk.TclError:
+                return self._window_geometry, bool(self._window_maximized)
+            parsed = window_state.parse_geometry(geometry)
+            min_w, min_h = getattr(self, '_window_min_size', (1, 1))
+            if parsed is not None and parsed[0] >= min_w and parsed[1] >= min_h:
+                self._window_geometry = geometry
+                self._window_maximized = False
+        return self._window_geometry, bool(self._window_maximized)
+
+    def _on_window_configure(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if not getattr(self, '_window_state_ready', False) or getattr(self, '_restart_required', False):
+            return
+        tracker = getattr(self, 'tracker', None)
+        if tracker is not None and tracker.active:
+            return
+        current = self._capture_window_state()
+        if current[0] and current != getattr(self, '_persisted_window_state', ('', False)):
+            self._schedule_window_state_save()
+
+    def _schedule_window_state_save(self):
+        if getattr(self, '_restart_required', False):
+            return
+        job = getattr(self, '_window_state_job', None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._window_state_job = self.after(AUTOSAVE_DELAY_MS, self._save_window_state)
+
+    def _write_window_state(self):
+        if getattr(self, '_restart_required', False):
+            return
+        geometry, maximized = self._capture_window_state()
+        if not geometry:
+            return
+        parser = _read_gui_preferences(GUI_CONFIG_FILE)
+        if not parser.has_section('GUI'):
+            parser.add_section('GUI')
+        parser['GUI']['window_geometry'] = geometry
+        parser['GUI']['window_maximized'] = str(bool(maximized))
+        _write_gui_preferences(GUI_CONFIG_FILE, parser)
+        self._persisted_window_state = (geometry, bool(maximized))
+
+    def _save_window_state(self):
+        self._window_state_job = None
+        if getattr(self, '_restart_required', False):
+            return
+        current = self._capture_window_state()
+        if not current[0] or current == getattr(self, '_persisted_window_state', ('', False)):
+            return
+        try:
+            self._write_window_state()
+        except (OSError, UnicodeError, configparser.Error):
+            pass
+
+    def _flush_window_state(self):
+        job = getattr(self, '_window_state_job', None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            self._window_state_job = None
+        if getattr(self, '_restart_required', False):
+            return
+        current = self._capture_window_state()
+        if not current[0] or current == getattr(self, '_persisted_window_state', ('', False)):
+            return
+        try:
+            self._write_window_state()
+        except (OSError, UnicodeError, configparser.Error):
+            pass
+
+    def _logs_folder(self):
+        if getattr(self, '_session_log_path', None):
+            return self._session_log_path.parent
+        mode = self.control_mode.get() if hasattr(self, 'control_mode') else DEFAULT_CONTROL_MODE
+        return APP_DIR / session_log_folder(mode)
+
+    def _crash_log_folders(self):
+        folders = [self._logs_folder()]
+        if DATA_DIR is not None:
+            folders.append(Path(DATA_DIR) / 'crash-logs')
+        return folders
+
+    def _cleanup_engine_on_exit(self):
+        native_running = getattr(self, '_native_mouse_run', False) and self.process and self.process.poll() is None
+        if getattr(self, 'process_tree', None):
+            try:
+                self.process_tree.close()
+            except OSError:
+                pass
+        if getattr(self, 'process', None) and self.process.poll() is None:
+            try:
+                self.process.terminate()
+            except OSError:
+                pass
+        if native_running:
+            try:
+                release_native_button()
+            except Exception:
+                pass
+
+    def attach_crash_handler(self, handler):
+        self._crash_handler = handler
+        handler.attach_app(self)
+        handler.logs_folders = self._crash_log_folders
+        handler.on_fatal_cleanup = self._cleanup_engine_on_exit
+
+    def report_callback_exception(self, exc, val, tb):
+        if self._crash_handler is None:
+            self._crash_handler = CrashHandler(
+                version=APP_VERSION,
+                logs_folders=self._crash_log_folders,
+                app=self,
+                on_fatal_cleanup=self._cleanup_engine_on_exit,
+            )
+        self._crash_handler.handle_tk_exception(exc, val, tb)
+
+    def attach_instance_guard(self, guard, *, deferred=False):
+        self._instance_guard = guard
+        self._deferred_instance_guard = bool(deferred)
+
+    def _release_instance_guard(self):
+        guard = getattr(self, '_instance_guard', None)
+        if guard is not None:
+            guard.release()
+
+    def _reacquire_instance_guard(self):
+        guard = getattr(self, '_instance_guard', None)
+        if guard is not None and not guard.acquired:
+            guard.acquire(wait_seconds=0.0)
+
+    def _poll_deferred_instance_guard(self, attempts=40):
+        guard = getattr(self, '_instance_guard', None)
+        if guard is None or guard.acquired or attempts <= 0:
+            self._deferred_instance_guard = False
+            return
+        if guard.acquire(wait_seconds=0.0):
+            self._deferred_instance_guard = False
+            return
+        self.after(250, lambda: self._poll_deferred_instance_guard(attempts - 1))
 
     def _build_timing_slider_style(self, style, dark, trough, border):
         # Clam's stock slider ignores sliderthickness. Image elements establish
@@ -982,6 +1191,9 @@ class RefreshGui(tk.Tk):
             self._event(f'The app could not restart itself ({error}). Close and reopen it to use the imported settings.')
             messagebox.showinfo(t('import_settings.action'), t('import_settings.restart_failed'), parent=self)
             return
+        guard = getattr(self, '_instance_guard', None)
+        if guard is not None:
+            guard.release()
         self.destroy()
 
     def _restart_pending(self):
@@ -1187,10 +1399,13 @@ class RefreshGui(tk.Tk):
             pinned = DATA_DIR
         try:
             self._flush_autosave()  # the new copy reads these settings as it starts
+            self._flush_window_state()
             token = update_install.write_handover(data_folder, from_version=APP_VERSION,
                                                   from_folder=PROJECT_DIR, installed=installed)
+            self._release_instance_guard()
             process = update_install.launch(installed, token, data_folder=pinned)
         except Exception as exc:  # anything: the dialog must not stay stuck without its Cancel
+            self._reacquire_instance_guard()
             self._update_install_failed(result, update_install.UpdateError('start', exc), installed)
             return
         job.update(installed=installed, token=token, process=process, data_folder=data_folder,
@@ -1205,6 +1420,7 @@ class RefreshGui(tk.Tk):
             self._update_install = None
             if job['dialog'].winfo_exists():
                 job['dialog'].destroy()
+            self._release_instance_guard()
             self.destroy()  # the new copy has its window up; this one steps aside
             return
         if job['process'].poll() is not None or time.monotonic() > job['deadline']:
@@ -1220,6 +1436,7 @@ class RefreshGui(tk.Tk):
 
     def _update_install_failed(self, result, error, installed=None):
         job, self._update_install = self._update_install, None
+        self._reacquire_instance_guard()
         if job is not None and job['dialog'].winfo_exists():
             job['dialog'].destroy()
         reason = getattr(error, 'reason', 'bug')
@@ -1249,6 +1466,8 @@ class RefreshGui(tk.Tk):
 
     def _acknowledge_update(self, data_folder, token):
         record = update_install.acknowledge_handover(data_folder, token, PROJECT_DIR)
+        if getattr(self, '_deferred_instance_guard', False):
+            self.after(250, self._poll_deferred_instance_guard)
         if record is None:
             return
         old, folder = str(record.get('from_version', '?')), str(record.get('from_folder', ''))
@@ -1429,14 +1648,19 @@ class RefreshGui(tk.Tk):
                 import winsound
             except ImportError:
                 import e7_sound as winsound
-            sound = ASSET_DIR / ("start.wav" if outcome == "started" else "end.wav")
+            assets = {'started': ('start.wav', 'SystemAsterisk'),
+                      'attention': ('attention.wav', 'SystemHand')}
+            filename, alias = assets.get(outcome, ('end.wav', 'SystemExclamation'))
+            sound = ASSET_DIR / filename
             if sound.is_file():
                 winsound.PlaySound(str(sound), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
             else:
-                alias = "SystemAsterisk" if outcome == "started" else "SystemExclamation"
                 winsound.PlaySound(alias, winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except (OSError, RuntimeError):
             self._append_log("\nThe session sound could not be played.\n")
+
+    def _flash_taskbar(self):
+        return window_state.flash_taskbar(self)
 
     def _announce_purchases(self, stats):
         """Say "Covenant!"/"Mystic!" once per confirmed purchase count increase."""
@@ -2039,6 +2263,7 @@ class RefreshGui(tk.Tk):
         if dialog.choice != 'restart':
             return
         self._flush_autosave()
+        self._flush_window_state()
         try:
             save_language(GUI_CONFIG_FILE, locale)
         except (OSError, UnicodeError, configparser.Error) as error:
@@ -2050,6 +2275,9 @@ class RefreshGui(tk.Tk):
             self._event(f'The app could not restart itself ({error}). Close and reopen it to change the language.')
             messagebox.showinfo(t('settings.language'), t('settings.language_restart'), parent=self)
             return
+        guard = getattr(self, '_instance_guard', None)
+        if guard is not None:
+            guard.release()
         self.destroy()
 
     def _load_config(self):
@@ -2106,6 +2334,8 @@ class RefreshGui(tk.Tk):
             self.buy_mystic.set(parser.getboolean('GUI', 'buy_mystic', fallback=True))
             self.sound_covenant.set(parser.getboolean('GUI', 'sound_covenant', fallback=True))
             self.sound_mystic.set(parser.getboolean('GUI', 'sound_mystic', fallback=True))
+            self._window_geometry = parser.get('GUI', 'window_geometry', raw=True, fallback='').strip()
+            self._window_maximized = parser.getboolean('GUI', 'window_maximized', fallback=False)
             # Before 0.2.7 "Sounds" off also silenced the callouts. Now they are
             # separate pills; keep an older all-quiet choice quiet, once.
             if not parser.getboolean('GUI', 'sound_callouts_separate', fallback=False) and not self.sound_enabled.get():
@@ -2211,6 +2441,10 @@ class RefreshGui(tk.Tk):
         parser["GUI"]["device"] = self._device_address()
         parser['GUI']['control_mode'] = self.control_mode.get()
         parser['GUI']['tap_jitter'] = str(round(self.tap_jitter.get(), 2))
+        geometry = getattr(self, '_window_geometry', '')
+        if geometry:
+            parser['GUI']['window_geometry'] = geometry
+            parser['GUI']['window_maximized'] = str(bool(getattr(self, '_window_maximized', False)))
         _write_gui_preferences(GUI_CONFIG_FILE, parser)
 
     def _save_sound_preference(self):
@@ -2683,6 +2917,7 @@ class RefreshGui(tk.Tk):
                 t('startup.elevation_failed', error=error),
                 reveal=True)
             return
+        self._release_instance_guard()
         self._close()
 
     def _begin_refresh(self, settings, *, mouse_target=None):
@@ -3238,6 +3473,8 @@ class RefreshGui(tk.Tk):
             self.status.set('Needs attention')
             reason = self._mouse_failure
             self.progress_text.set(t('session.stopped_reason_hint'))
+            self._play_session_sound("attention")
+            self._flash_taskbar()
         elif self.stopping or self.stop_key_pressed or (process.returncode == 0 and (
                 self._gold_stop_reason or (self.run_settings and self.run_settings.debug and self._session_started and not self.finished))):
             self.status.set("Stopped")
@@ -3255,6 +3492,8 @@ class RefreshGui(tk.Tk):
             detail_key = 'session.finish_error'
             detail_values = {'code': process.returncode}
             self.progress_text.set(t('session.engine_exited'))
+            self._play_session_sound("attention")
+            self._flash_taskbar()
         # Activity tags and diagnostic reports use the original English or engine reason.
         self._finish_report_reason = reason or t(detail_key, 'en', **detail_values)
         self.detail.set(engine_text(reason) if reason else t(detail_key, **detail_values))
@@ -3740,12 +3979,14 @@ class RefreshGui(tk.Tk):
             self.after(100, self._close_when_stopped)
         else:
             self._flush_autosave()
+            self._flush_window_state()
             self.destroy()
 
     def _close_when_stopped(self):
         if self.process and self.process.poll() is None:
             self.after(100, self._close_when_stopped)
         else:
+            self._flush_window_state()
             self.destroy()
 
     def destroy(self):
@@ -3776,23 +4017,27 @@ def enable_dpi_awareness():
             pass
 
 
-def main(argv=None):
+def _default_crash_folders():
+    folders = [APP_DIR / session_log_folder(DEFAULT_CONTROL_MODE)]
+    if DATA_DIR is not None:
+        folders.append(Path(DATA_DIR) / 'crash-logs')
+    return folders
+
+
+def main(argv=None, *, _keep_crash_hooks_on_error=False):
     parser = argparse.ArgumentParser(description=t('startup.cli_description'))
     parser.add_argument("--engine-dir", metavar="FOLDER", help=t('startup.cli_engine_dir'))
     parser.add_argument('--verify', action='store_true', help=t('startup.cli_verify'))
     parser.add_argument('--verification-report', metavar='FILE', help=t('startup.cli_verification_report'))
+    parser.add_argument('--wait-for-instance', action='store_true', help=t('startup.cli_wait_for_instance'))
     args = parser.parse_args(argv)
+    location = None
+    events = []
     try:
         configure_engine_directory(resolve_engine_directory(args.engine_dir))
         if not args.verify:  # the offline check never creates or migrates user data
             location = prepare_data_directory(APP_DIR)
             events = list(location.events)
-            preferences = location.directory / 'ShopRefreshGUI.ini'
-            set_locale(load_language(preferences))
-            if needs_import_choice(location):
-                events += offer_older_settings(location.directory)
-                set_locale(load_language(preferences))
-            configure_data_directory(location.directory, events)
         if args.verify:
             from e7_appearance import Image
             if Image is None:
@@ -3828,12 +4073,50 @@ def main(argv=None):
                 root.destroy()
             return 2
         parser.error(str(error))
-    app = RefreshGui()
-    app.finish_update_handover()
-    app.schedule_update_check()  # here, not in __init__: tests that build the window never reach the network
-    app.mainloop()
-    return 0
+
+    preferences = location.directory / 'ShopRefreshGUI.ini'
+    set_locale(load_language(preferences))
+
+    # Single-instance guard: never blocks --verify, and waits briefly for intentional restarts.
+    update_token = os.environ.get(update_install.TOKEN_VARIABLE)
+    wait_for_instance = bool(args.wait_for_instance or os.environ.pop(WAIT_ENV_VAR, '') == '1' or update_token)
+    instance_guard = SingleInstance(lock_dir=location.directory)
+    deferred_guard = False
+    if not instance_guard.acquire(wait_seconds=DEFAULT_WAIT_SECONDS if wait_for_instance else 0.0):
+        if update_token and update_install.is_pending_handover(location.directory, update_token, PROJECT_DIR):
+            deferred_guard = True
+        else:
+            instance_guard.focus_existing_window()
+            return 0
+
+    crash_handler = CrashHandler(version=APP_VERSION, logs_folders=_default_crash_folders)
+    crash_handler.install()
+    app = None
+    exited_with_error = False
+    try:
+        if needs_import_choice(location):
+            events += offer_older_settings(location.directory)
+            set_locale(load_language(preferences))
+        configure_data_directory(location.directory, events)
+        app = RefreshGui()
+        if hasattr(app, 'attach_crash_handler'):
+            app.attach_crash_handler(crash_handler)
+        if hasattr(app, 'attach_instance_guard'):
+            app.attach_instance_guard(instance_guard, deferred=deferred_guard)
+        app.finish_update_handover()
+        app.schedule_update_check()  # here, not in __init__: tests that build the window never reach the network
+        app.mainloop()
+        return 0
+    except BaseException:
+        exited_with_error = True
+        raise
+    finally:
+        if app is not None and hasattr(app, '_cleanup_engine_on_exit'):
+            app._cleanup_engine_on_exit()
+        if not (exited_with_error and _keep_crash_hooks_on_error):
+            crash_handler.uninstall()
+        instance_guard.release()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_keep_crash_hooks_on_error=True))

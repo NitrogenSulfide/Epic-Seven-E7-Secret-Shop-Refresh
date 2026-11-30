@@ -390,6 +390,7 @@
   "startup.cli_engine_dir": "installed ADB engine folder",
   "startup.cli_verification_report": "save the offline verification result as JSON",
   "startup.cli_verify": "offline package/image-support check; no GUI or ADB",
+  "startup.cli_wait_for_instance": "wait briefly for a closing copy of the app to exit",
   "startup.elevation_cancelled": "Administrator prompt cancelled. No Mouse input sent.",
   "startup.elevation_confirm": "Restart as administrator now? Your settings will be saved, then Windows will ask for permission. Select your game and press Start Refresh again after the app reopens. No session starts automatically.",
   "startup.elevation_failed": "{error} Close the app and use Run as administrator to retry. No Mouse input sent.",
@@ -496,5 +497,9 @@
   "engine.value.what.refresh": "refresh",
   "engine.value.what.covenant_bookmark_purchase": "Covenant bookmark purchase",
   "engine.value.what.mystic_medal_purchase": "Mystic medal purchase",
-  "engine.value.what.friendship_points_purchase": "Friendship points purchase"
+  "engine.value.what.friendship_points_purchase": "Friendship points purchase",
+  "crash.title": "Unexpected error",
+  "crash.heading": "Something went wrong",
+  "crash.message": "The app ran into an unexpected error and saved an anonymized crash log to:\n{path}\n\nYou can copy a paste-ready report below to share on GitHub or Reddit.",
+  "crash.message_no_file": "The app ran into an unexpected error (the crash log could not be saved).\n\nYou can copy a paste-ready report below to share on GitHub or Reddit."
 }
