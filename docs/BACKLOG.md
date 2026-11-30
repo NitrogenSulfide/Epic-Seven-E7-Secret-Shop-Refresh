@@ -4,7 +4,7 @@ Surveyed 2026-11-29 at v0.2.11 (`afe66d3`). Backlog only: nothing here is schedu
 
 ## Status (keep this up to date)
 
-Last updated 2026-11-29, after **v0.3.0** (`024d402`). When an item ships, move it here
+Last updated 2026-11-29, during the next-release work after **v0.3.0** (`024d402`). When an item ships, move it here
 with the version; leave its row below for the original reasoning.
 
 | Item | State | Where |
@@ -15,11 +15,17 @@ with the version; leave its row below for the original reasoning.
 | L4 corner sprites | Partly, 0.3.0 | Antialiased corner quadrants are cached; slices are still keyed by window size |
 | L5 fixed-size backdrop | Partly, 0.3.0 | Backdrop pinned at screen size, grows in quarter-screen steps, never shrinks; slices are still re-cropped per size |
 | F1 Needs-attention alert | Done, 0.3.0 | `attention.wav` + taskbar flash without focus (`e7_window_state.py`) |
-| F2 remember window size/position | Done, 0.3.0 | Main window only (`fit_geometry`); the compact bar's own position is **not** done yet |
+| F2 remember window size/position | Done (next release) | 0.3.0: main window (`fit_geometry`). Next release: the compact bar keeps its own spot (`compact_position`, clamped to connected monitors, saved only after a real move); the main window now also returns to its own spot after a session (it used to reopen where the bar was) |
 | F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
 | F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
+| F6 plain background | Done (next release), awaiting drag-lag result | Advanced > Plain background, off by default (`Scenery.set_enabled`); the user's drag test decides whether L6 is the fix |
+| F7 follow Windows theme | Done (next release) | On for new installs; a saved theme choice or the theme button opts out (`e7_system_theme.py`, polled every 5 s) |
+| F14 diagnostics retention | Done (next release) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
+| Import settings button hidden | Fixed (next release) | The budget estimate box covered it (Advanced grid row clash) |
+| F8 History polish, F12 pause timeout | In progress (Neon builds) | |
+| F9 Test recognition | Approved, Background only (S) | Mouse/ADB disabled with a tooltip |
 | F3 keep PC awake | On hold (user, 2026-11-29) | |
-| L6, L7, F6–F42 | Open | See the user's picks below |
+| L6, L7, F10–F42 (except those above) | Open | See the user's picks below |
 
 ### Next release: the user's picks (2026-11-29)
 
@@ -33,7 +39,7 @@ Approved to build, in this order of size:
 - **F12:** configurable pause timeout.
 - **F14:** log and failure-picture retention.
 
-Undecided: **F9** (Test recognition button) was explained to the user; ask before building.
+**F9** (Test recognition button): approved 2026-11-29, Background only (S).
 On hold: F3, F15 and everything else not listed above.
 
 User feedback on lag after 0.3.0: the smearing and artifacts are gone, but moving the window,
