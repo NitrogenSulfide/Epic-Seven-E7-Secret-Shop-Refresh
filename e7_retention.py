@@ -19,9 +19,9 @@ LOG_FOLDERS = ('mouse-session-logs', 'background-session-logs', 'input-session-l
 FAILURE_FOLDER = 'mouse-failures'
 KEEP_DAYS = 30
 KEEP_NEWEST = 20
-_LOG_NAME = re.compile(r'^\d+-[0-9a-f]{32}\.log$')
-_FAILURE_NAME = re.compile(r'^[0-9a-f]{32}$')
-_FAILURE_FILE = re.compile(r'^[A-Za-z0-9_.-]+\.(png|json)$')
+_LOG_NAME = re.compile(r'[0-9]+-[0-9a-f]{32}[.]log')  # matched with fullmatch
+_FAILURE_NAME = re.compile(r'[0-9a-f]{32}')
+_FAILURE_FILE = re.compile(r'[A-Za-z0-9_.-]+[.](png|json)')
 _REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
 
 
@@ -42,35 +42,46 @@ def _log_items(folder):
     items = []
     with os.scandir(folder) as entries:
         for entry in entries:
-            if not _LOG_NAME.match(entry.name):
+            if not _LOG_NAME.fullmatch(entry.name):
                 continue
-            info = entry.stat(follow_symlinks=False)
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue  # one unreadable entry never stops the rest
             if stat.S_ISREG(info.st_mode) and not _is_link(info):
                 items.append((info.st_mtime, Path(entry.path), ()))
     return items
+
+
+def _failure_item(entry):
+    """(newest mtime, folder, files) for a plain failure folder of pictures/json, else None."""
+    info = entry.stat(follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or _is_link(info):
+        return None
+    files, newest = [], info.st_mtime
+    with os.scandir(entry.path) as inner:
+        for child in inner:
+            child_info = child.stat(follow_symlinks=False)
+            if (not _FAILURE_FILE.fullmatch(child.name) or not stat.S_ISREG(child_info.st_mode)
+                    or _is_link(child_info)):
+                return None
+            files.append(Path(child.path))
+            newest = max(newest, child_info.st_mtime)
+    return newest, Path(entry.path), tuple(files)
 
 
 def _failure_items(folder):
     items = []
     with os.scandir(folder) as entries:
         for entry in entries:
-            if not _FAILURE_NAME.match(entry.name):
+            if not _FAILURE_NAME.fullmatch(entry.name):
                 continue
-            info = entry.stat(follow_symlinks=False)
-            if not stat.S_ISDIR(info.st_mode) or _is_link(info):
-                continue
-            files, newest, clean = [], info.st_mtime, True
-            with os.scandir(entry.path) as inner:
-                for child in inner:
-                    child_info = child.stat(follow_symlinks=False)
-                    if (not _FAILURE_FILE.match(child.name) or not stat.S_ISREG(child_info.st_mode)
-                            or _is_link(child_info)):
-                        clean = False
-                        break
-                    files.append(Path(child.path))
-                    newest = max(newest, child_info.st_mtime)
-            if clean:
-                items.append((newest, Path(entry.path), tuple(files)))
+            try:
+                item = _failure_item(entry)
+            except OSError:
+                continue  # one unreadable folder never stops the rest
+            if item is not None:
+                items.append(item)
     return items
 
 

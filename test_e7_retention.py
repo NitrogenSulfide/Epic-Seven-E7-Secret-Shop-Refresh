@@ -105,6 +105,19 @@ class TidyDiagnosticsTests(unittest.TestCase):
         for path in (odd, nested, recent):
             self.assertTrue(path.exists(), path)
 
+    def test_one_unreadable_failure_folder_does_not_stop_the_rest(self):
+        bad, good = _failure(self.root, 60), _failure(self.root, 60)
+        real = retention._failure_item
+        def flaky(entry):
+            if entry.name == bad.name:
+                raise PermissionError('in use')
+            return real(entry)
+        retention._failure_item = flaky
+        self.addCleanup(setattr, retention, '_failure_item', real)
+        self.assertEqual(self.tidy(keep_newest=0), (1, []))
+        self.assertTrue(bad.exists())
+        self.assertFalse(good.exists())
+
     def test_failure_age_uses_newest_file(self):
         folder = _failure(self.root, 60)
         stamp = NOW - DAY
@@ -138,16 +151,26 @@ class TidyDiagnosticsTests(unittest.TestCase):
     def test_junction_folder_and_junction_failure_are_not_followed(self):
         import _winapi
         outside = Path(tempfile.mkdtemp())
+        pictures = Path(tempfile.mkdtemp())
         try:
             target = _log(outside, 90)
             _winapi.CreateJunction(str(outside), str(self.root / 'mouse-session-logs'))
+            # A failure-shaped target (only old .png/.json), so only the link check protects it.
+            stamp = NOW - 90 * DAY
+            for name in ('before.png', 'failure.json'):
+                (pictures / name).write_bytes(b'x')
+                os.utime(pictures / name, (stamp, stamp))
+            os.utime(pictures, (stamp, stamp))
             (self.root / 'mouse-failures').mkdir()
             linked = self.root / 'mouse-failures' / uuid.uuid4().hex
-            _winapi.CreateJunction(str(outside), str(linked))
+            _winapi.CreateJunction(str(pictures), str(linked))
             self.assertEqual(self.tidy(keep_newest=0)[0], 0)
             self.assertTrue(target.exists())
-            self.assertTrue(linked.exists())
+            self.assertTrue((pictures / 'before.png').exists() and (pictures / 'failure.json').exists())
         finally:
+            for child in pictures.iterdir():
+                child.unlink()
+            pictures.rmdir()
             for child in (self.root / 'mouse-failures').iterdir() if (self.root / 'mouse-failures').exists() else ():
                 os.rmdir(child)  # removes the junction itself, not its target
             if (self.root / 'mouse-session-logs').exists():
