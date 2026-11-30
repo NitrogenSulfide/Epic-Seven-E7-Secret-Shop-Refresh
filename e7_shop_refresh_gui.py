@@ -46,6 +46,7 @@ from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_D
                           find_older_installs, default_search_roots, record_fresh_start, import_older_install,
                           has_user_data, ImportRefused, default_data_directory)
 import e7_window_state as window_state
+import e7_system_theme as system_theme
 from e7_crash import CrashHandler
 from e7_single_instance import DEFAULT_WAIT_SECONDS, SingleInstance, WAIT_ENV_VAR
 
@@ -567,6 +568,8 @@ class RefreshGui(tk.Tk):
         self.compact_tracker = tk.BooleanVar(value=True)
         self.dark_mode = tk.BooleanVar(value=False)
         self.plain_background = tk.BooleanVar(value=False)
+        self.follow_system_theme = tk.BooleanVar(value=True)
+        self._system_theme_job = None
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
         # Ask GitHub every few hours whether a newer release exists (About dialog checkbox).
@@ -675,6 +678,8 @@ class RefreshGui(tk.Tk):
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
         self.status.trace_add('write', lambda *_: self._update_compact_button())
         self.status.trace_add('write', lambda *_: self.status.get() != 'Paused' and self._clear_pointer_alert())
+        if self.follow_system_theme.get() and system_theme.windows_prefers_dark() is not None:
+            self.dark_mode.set(system_theme.windows_prefers_dark())
         self._apply_theme()
         self._update_home_ui_hint()
         self._load_icon()
@@ -692,6 +697,8 @@ class RefreshGui(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(100, self._drain_log_queue)
         self.after(300, self._maybe_show_credits)
+        if os.name == 'nt':
+            self._system_theme_job = self.after(system_theme.POLL_MS, self._poll_system_theme)
         self.after(10000, self._rescan_idle_devices)
         self.after(3000, self._poll_history)
         self._autosave_saved = self._autosave_snapshot()  # startup tidying is not an edit
@@ -1540,6 +1547,7 @@ class RefreshGui(tk.Tk):
 
     def _toggle_dark_mode(self):
         self.dark_mode.set(not self.dark_mode.get())
+        self.follow_system_theme.set(False)  # the button is an explicit choice
         self._apply_theme()
         try:
             self._write_sound_preference()
@@ -2003,6 +2011,10 @@ class RefreshGui(tk.Tk):
         self.plain_background_check.grid(row=8, column=0, sticky="w")
         ttk.Label(advanced, text=t('settings.plain_background_hint'), style="Muted.TLabel",
                   wraplength=dp(350)).grid(row=9, column=0, sticky="w", pady=(0, dp(8)))
+        self.follow_theme_check = ttk.Checkbutton(advanced, text=t('settings.follow_system_theme'),
+                                                  variable=self.follow_system_theme, style="Large.TCheckbutton",
+                                                  command=self._change_follow_system_theme)
+        self.follow_theme_check.grid(row=10, column=0, sticky="w", pady=(0, dp(8)))
         self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
                                       self.import_settings_button])
         # Settings save themselves, so the dock holds only Start and Stop.
@@ -2034,7 +2046,7 @@ class RefreshGui(tk.Tk):
             setattr(self, name, pill)
         ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
         estimate = ttk.LabelFrame(self.settings_details, text=t('budget.estimate'), padding=dp(8))
-        estimate.grid(row=10, column=0, sticky="ew")  # below Import and Plain background, not on top of them
+        estimate.grid(row=11, column=0, sticky="ew")  # below Import and Plain background, not on top of them
         ttk.Label(estimate, textvariable=self.ev, wraplength=dp(320), justify=tk.LEFT).grid(sticky="w")
         ttk.Label(estimate, text=t('budget.estimate_hint'), style="Muted.TLabel", wraplength=dp(320)).grid(sticky="w", pady=(dp(8), 0))
         self.budget.trace_add("write", lambda *_: self._update_ev())
@@ -2365,6 +2377,12 @@ class RefreshGui(tk.Tk):
             self.compact_tracker.set(parser.getboolean('GUI', 'compact_tracker', fallback=True))
             self.buy_friendship.set(parser.getboolean('GUI', 'buy_friendship', fallback=False))
             self.dark_mode.set(parser.getboolean("GUI", "dark_mode", fallback=False))
+            # A fresh install follows Windows; an existing light/dark choice is kept until the user opts in.
+            try:
+                self.follow_system_theme.set(parser.getboolean(
+                    'GUI', 'follow_system_theme', fallback=not parser.has_option('GUI', 'dark_mode')))
+            except ValueError:
+                self.follow_system_theme.set(False)
             try:
                 self.plain_background.set(parser.getboolean('GUI', 'plain_background', fallback=False))
             except ValueError:
@@ -2494,6 +2512,7 @@ class RefreshGui(tk.Tk):
         parser['GUI']['settings_version'] = str(getattr(self, '_loaded_settings_version', 0) if pending else SETTINGS_VERSION)
         parser["GUI"]["dark_mode"] = str(self.dark_mode.get())
         parser['GUI']['plain_background'] = str(self.plain_background.get())
+        parser['GUI']['follow_system_theme'] = str(self.follow_system_theme.get())
         parser["GUI"]["credits_seen"] = str(self.credits_seen.get())
         parser["GUI"]["show_credits_on_startup"] = str(self.credits_on_startup.get())
         parser['GUI']['check_for_updates'] = str(self.check_updates.get())
@@ -2526,6 +2545,38 @@ class RefreshGui(tk.Tk):
             self.compact_button.pack(side='left', padx=(0, self._dp(8)), before=self.coffee_button)
         elif not running and self.compact_button.winfo_manager():
             self.compact_button.pack_forget()
+
+    def _sync_system_theme(self):
+        """Match Windows' app theme while following it; True when the theme changed."""
+        if not self.follow_system_theme.get():
+            return False
+        dark = system_theme.windows_prefers_dark()
+        if dark is None or dark == self.dark_mode.get():
+            return False
+        self.dark_mode.set(dark)
+        self._apply_theme()
+        return True
+
+    def _poll_system_theme(self):
+        self._system_theme_job = None
+        try:
+            if self._sync_system_theme():
+                self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error):
+            pass
+        if os.name == 'nt':
+            try:
+                self._system_theme_job = self.after(system_theme.POLL_MS, self._poll_system_theme)
+            except tk.TclError:
+                pass  # the window is closing
+
+    def _change_follow_system_theme(self):
+        self._sync_system_theme()
+        try:
+            self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self.setting_notice.set(t('settings.theme_unsaved'))
+            self._append_log(f'Theme preference save failed: {exc}\n')
 
     def _change_plain_background(self):
         self.scenery.set_enabled(not self.plain_background.get())

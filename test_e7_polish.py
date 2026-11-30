@@ -465,6 +465,19 @@ class CompactBarPositionTests(unittest.TestCase):
                 self.assertEqual(bar._place('+5000+10'), '+300+40')
         bar.root.geometry.assert_any_call('+300+40')
 
+    def test_bar_is_pulled_onto_the_work_area_when_no_spot_fits(self):
+        bar = self._bar(geometry='600x60+0+40', saved_position='+-900+40')
+        with patch.object(ws, 'is_geometry_visible', return_value=False):
+            bar._place('+30000+10')
+        bar.root.geometry.assert_any_call('+0+40')
+
+    def test_an_overhanging_move_is_saved_clamped(self):
+        bar = self._bar(geometry='600x60+1700+900')
+        with patch.object(ws, 'is_geometry_visible', return_value=True), \
+             patch.object(ws, 'monitor_work_area_for_rect', return_value=(0, 0, 1920, 1040)):
+            bar._remember_moved_position()
+        bar.on_position.assert_called_once_with('+1320+900')
+
     def test_a_dropped_move_is_set_again(self):
         # Tk on Windows can drop a position given with a size change; restore() must still land it.
         bar = self._bar(geometry='')
@@ -562,6 +575,83 @@ class PlainBackgroundTests(unittest.TestCase):
                         self.assertFalse(app.buy_covenant.get())  # later preferences still load
                 finally:
                     app.destroy()
+
+
+class FollowSystemThemeTests(unittest.TestCase):
+    """F7: follow the Windows light/dark app setting."""
+
+    def test_registry_value_maps_to_dark_light_or_unknown(self):
+        import e7_system_theme as st
+        self.assertTrue(st.windows_prefers_dark(os_name='nt', read_value=lambda: 0))
+        self.assertFalse(st.windows_prefers_dark(os_name='nt', read_value=lambda: 1))
+        def missing():
+            raise FileNotFoundError('no value')
+        self.assertIsNone(st.windows_prefers_dark(os_name='nt', read_value=missing))
+        self.assertIsNone(st.windows_prefers_dark(os_name='posix', read_value=lambda: 0))
+
+    def _app(self, stack, root, text, system_dark):
+        gui_config = root / 'ShopRefreshGUI.ini'
+        gui_config.write_text('[GUI]\ncontrol_mode = ADB\n' + text, encoding='utf-8')
+        app = gui.RefreshGui()
+        app.withdraw()
+        return app, gui_config
+
+    def test_fresh_install_follows_existing_choice_is_kept_and_button_opts_out(self):
+        import e7_system_theme as st
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            for name, value in (('APP_DIR', root), ('DATA_DIR', root), ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                                ('GUI_CONFIG_FILE', root / 'ShopRefreshGUI.ini'), ('HISTORY_FILE', root / 'history.csv')):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            stack.enter_context(patch.object(
+                gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+            system = {'dark': True}
+            stack.enter_context(patch.object(st, 'windows_prefers_dark', lambda **kw: system['dark']))
+
+            # Fresh install (no saved dark_mode): follows Windows, which is dark.
+            app, config = self._app(stack, root, '', True)
+            try:
+                self.assertTrue(app.follow_system_theme.get())
+                self.assertTrue(app.dark_mode.get())
+                # Windows switches to light: the poll follows and saves.
+                system['dark'] = False
+                app._poll_system_theme()
+                self.assertFalse(app.dark_mode.get())
+                parser = configparser.ConfigParser(); parser.read(config, encoding='utf-8')
+                self.assertFalse(parser.getboolean('GUI', 'dark_mode'))
+                self.assertTrue(parser.getboolean('GUI', 'follow_system_theme'))
+                # The theme button is an explicit choice: it stops following.
+                app._toggle_dark_mode()
+                self.assertTrue(app.dark_mode.get())
+                self.assertFalse(app.follow_system_theme.get())
+                app._poll_system_theme()
+                self.assertTrue(app.dark_mode.get())  # Windows is light, the choice stays dark
+                # Ticking the box again matches Windows at once.
+                app.follow_system_theme.set(True)
+                app._change_follow_system_theme()
+                self.assertFalse(app.dark_mode.get())
+            finally:
+                app.destroy()
+
+            # An existing user with a saved light choice keeps it although Windows is dark.
+            system['dark'] = True
+            app, config = self._app(stack, root, 'dark_mode = False\n', True)
+            try:
+                self.assertFalse(app.follow_system_theme.get())
+                self.assertFalse(app.dark_mode.get())
+            finally:
+                app.destroy()
+
+            # Unknown (registry value missing): keep the saved theme even while following.
+            system['dark'] = None
+            app, config = self._app(stack, root, 'dark_mode = True\nfollow_system_theme = True\n', None)
+            try:
+                self.assertTrue(app.dark_mode.get())
+                self.assertFalse(app._sync_system_theme())
+            finally:
+                app.destroy()
 
 
 class CrashHandlerTests(unittest.TestCase):

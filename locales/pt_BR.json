@@ -503,5 +503,6 @@
   "crash.message": "O aplicativo encontrou um erro inesperado e salvou um log de falha anonimizado em:\n{path}\n\nVocê pode copiar abaixo um relatório pronto para colar no GitHub ou Reddit.",
   "crash.message_no_file": "O aplicativo encontrou um erro inesperado (não foi possível salvar o log de falha).\n\nVocê pode copiar abaixo um relatório pronto para colar no GitHub ou Reddit.",
   "settings.plain_background": "Fundo simples (janela mais rápida ao mover)",
-  "settings.plain_background_hint": "Desativa a arte translúcida e desenha painéis sólidos. Experimente se mover ou redimensionar a janela parecer lento."
+  "settings.plain_background_hint": "Desativa a arte translúcida e desenha painéis sólidos. Experimente se mover ou redimensionar a janela parecer lento.",
+  "settings.follow_system_theme": "Seguir o tema claro/escuro do Windows"
 }

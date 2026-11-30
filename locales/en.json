@@ -503,5 +503,6 @@
   "crash.message": "The app ran into an unexpected error and saved an anonymized crash log to:\n{path}\n\nYou can copy a paste-ready report below to share on GitHub or Reddit.",
   "crash.message_no_file": "The app ran into an unexpected error (the crash log could not be saved).\n\nYou can copy a paste-ready report below to share on GitHub or Reddit.",
   "settings.plain_background": "Plain background (faster window moves)",
-  "settings.plain_background_hint": "Turns off the see-through artwork and draws solid panels. Try it if moving or resizing the window feels slow."
+  "settings.plain_background_hint": "Turns off the see-through artwork and draws solid panels. Try it if moving or resizing the window feels slow.",
+  "settings.follow_system_theme": "Follow the Windows light/dark setting"
 }
