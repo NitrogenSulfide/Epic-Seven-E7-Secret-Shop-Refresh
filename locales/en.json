@@ -504,5 +504,8 @@
   "crash.message_no_file": "The app ran into an unexpected error (the crash log could not be saved).\n\nYou can copy a paste-ready report below to share on GitHub or Reddit.",
   "settings.plain_background": "Plain background (faster window moves)",
   "settings.plain_background_hint": "Turns off the see-through artwork and draws solid panels. Try it if moving or resizing the window feels slow.",
-  "settings.follow_system_theme": "Follow the Windows light/dark setting"
+  "settings.follow_system_theme": "Follow the Windows light/dark setting",
+  "settings.pause_limit": "Pause timeout (s)",
+  "settings.pause_limit_hint": "How long a paused Mouse or Background session waits for the game to be visible and ready again before stopping (5–120 seconds). No effect in ADB mode.",
+  "settings.pause_limit_engine_fixed": "The installed engine uses a fixed 10 s pause limit; your custom pause timeout was not applied."
 }

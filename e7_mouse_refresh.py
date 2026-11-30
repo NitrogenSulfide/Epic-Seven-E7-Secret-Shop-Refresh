@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from E7ADBShopRefresh import E7ADBShopRefresh, E7Inventory, E7Item
-from e7_native_mouse import WindowsMouse, MouseStopped, MouseRecheckRequired
+from e7_native_mouse import WindowsMouse, MouseStopped, MouseRecheckRequired, PAUSE_LIMIT, validate_pause_limit
 from e7_windows_capture import GameWindow, game_view
 from e7_frame import normalize_game_frame
 from e7_mouse_confirmation import read_confirmation_text, read_ui_text, confirmation_matches
@@ -30,11 +30,12 @@ from e7_shop_flow import (home_menu_target,home_icon_target,native_home_control_
 class E7MouseShopRefresh(E7ADBShopRefresh):
     fast_waits = True
 
-    def __init__(self, target, *, transport=None, **settings):
+    def __init__(self, target, *, transport=None, pause_limit=PAUSE_LIMIT, **settings):
         if settings.get('debug'):
             raise ValueError('Mouse mode uses normal settings. Debug/calibration remains available in ADB mode.')
         self._stop_requested = threading.Event()
-        self.mouse = transport or WindowsMouse(target,lambda:self.loop_active and not self._stop_requested.is_set())
+        self.mouse = transport or WindowsMouse(target, lambda: self.loop_active and not self._stop_requested.is_set(),
+                                               pause_limit=pause_limit)
         self._rgb = None
         self._item = None
         self._item_name = None
@@ -117,6 +118,7 @@ def run_mouse_session(arguments):
     parser.add_argument('--buy-friendship', action='store_true')
     parser.add_argument('--skip-covenant', action='store_true')
     parser.add_argument('--skip-mystic', action='store_true')
+    parser.add_argument('--pause-limit', type=validate_pause_limit, default=PAUSE_LIMIT)
     args = parser.parse_args(arguments)
     if not math.isfinite(args.budget) or args.budget < 3:
         parser.error('Invalid budget or delay')
@@ -134,7 +136,8 @@ def run_mouse_session(arguments):
         app = E7MouseShopRefresh(target,budget=args.budget,tap_sleep=args.delay,gold_cap=args.gold_cap,
                                 stop_refresh_key=args.stop_key,random_offset=args.random_offset=='yes',debug=False,tap_jitter=args.tap_jitter,
                                 trace_input=data.get('trace_input', args.trace_input), buy_friendship=args.buy_friendship,
-                                buy_covenant=not args.skip_covenant, buy_mystic=not args.skip_mystic)
+                                buy_covenant=not args.skip_covenant, buy_mystic=not args.skip_mystic,
+                                pause_limit=args.pause_limit)
         if sys.stdin is not None:
             threading.Thread(target=listen_for_stop,args=(sys.stdin,app),daemon=True).start()
         if app.input_trace.enabled:

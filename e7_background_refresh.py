@@ -6,9 +6,9 @@ import sys
 import threading
 import time
 
-from e7_background import BackgroundGame
+from e7_background import BackgroundGame, PAUSE_LIMIT
 from e7_mouse_refresh import E7MouseShopRefresh
-from e7_native_mouse import MouseStopped
+from e7_native_mouse import MouseStopped, validate_pause_limit
 from e7_session_control import listen_for_stop
 from e7_timing import validate_timing
 from e7_engine_protocol import validate_gold_cap
@@ -23,12 +23,13 @@ class DryRunSkip(Exception):
 
 
 class E7BackgroundShopRefresh(E7MouseShopRefresh):
-    def __init__(self, *, transport=None, dry_run=False, **settings):
+    def __init__(self, *, transport=None, dry_run=False, pause_limit=PAUSE_LIMIT, **settings):
         self.dry_run = dry_run
         self._dry_permit = False
         # The activity check is read at call time, after the engine has set
         # loop_active and _stop_requested.
-        transport = transport or BackgroundGame(lambda: self.loop_active and not self._stop_requested.is_set())
+        transport = transport or BackgroundGame(lambda: self.loop_active and not self._stop_requested.is_set(),
+                                                pause_limit=pause_limit)
         super().__init__(None, transport=transport, **settings)
         self._session_metadata['Control mode'] = 'Background (dry run)' if dry_run else 'Background'
 
@@ -89,6 +90,7 @@ def run_background_session(arguments):
     parser.add_argument('--buy-friendship', action='store_true')
     parser.add_argument('--skip-covenant', action='store_true')
     parser.add_argument('--skip-mystic', action='store_true')
+    parser.add_argument('--pause-limit', type=validate_pause_limit, default=PAUSE_LIMIT)
     parser.add_argument('--dry-run', action='store_true', help='navigate and recognize only; never Buy or Refresh')
     args = parser.parse_args(arguments)
     if not math.isfinite(args.budget) or args.budget < 3:
@@ -103,7 +105,8 @@ def run_background_session(arguments):
                                       random_offset=args.random_offset == 'yes', debug=False,
                                       tap_jitter=args.tap_jitter, trace_input=args.trace_input,
                                       buy_friendship=args.buy_friendship, buy_covenant=not args.skip_covenant,
-                                      buy_mystic=not args.skip_mystic, dry_run=args.dry_run)
+                                      buy_mystic=not args.skip_mystic, dry_run=args.dry_run,
+                                      pause_limit=args.pause_limit)
         if sys.stdin is not None:
             threading.Thread(target=listen_for_stop, args=(sys.stdin, app), daemon=True).start()
         if app.input_trace.enabled:
