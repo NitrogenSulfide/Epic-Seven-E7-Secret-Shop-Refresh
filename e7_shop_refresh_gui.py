@@ -963,17 +963,32 @@ class RefreshGui(tk.Tk):
         guard = getattr(self, '_instance_guard', None)
         if guard is not None and not guard.acquired:
             # A copy just stopped with taskkill may still hold the mutex for a moment.
-            guard.acquire(wait_seconds=2.0)
+            if not guard.acquire(wait_seconds=2.0):
+                # Someone opened another copy while the lock was free: settle it below.
+                self._deferred_instance_guard = True
+                self.after(250, self._poll_deferred_instance_guard)
 
     def _poll_deferred_instance_guard(self, attempts=40):
         guard = getattr(self, '_instance_guard', None)
-        if guard is None or guard.acquired or attempts <= 0:
+        if guard is None or guard.acquired or guard.acquire(wait_seconds=0.0):
             self._deferred_instance_guard = False
             return
-        if guard.acquire(wait_seconds=0.0):
-            self._deferred_instance_guard = False
+        if attempts > 1:
+            self.after(250, lambda: self._poll_deferred_instance_guard(attempts - 1))
             return
-        self.after(250, lambda: self._poll_deferred_instance_guard(attempts - 1))
+        self._step_aside_for_other_copy(guard)
+
+    def _step_aside_for_other_copy(self, guard):
+        """Another copy kept the lock (opened by hand during an update): only one copy may run."""
+        if self.process is not None and self.process.poll() is None:
+            self.after(1000, lambda: self._poll_deferred_instance_guard(1))  # never drop a live session
+            return
+        self._deferred_instance_guard = False
+        try:
+            guard.focus_existing_window(own_pid=os.getpid())
+        except Exception:
+            pass
+        self.destroy()  # settings stay as the other copy has them: nothing is flushed from here
 
     def _build_timing_slider_style(self, style, dark, trough, border):
         # Clam's stock slider ignores sliderthickness. Image elements establish

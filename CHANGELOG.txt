@@ -11,6 +11,8 @@
 • Only one copy runs at a time: opening it again brings the running window
   to the front. Restarts for language, administrator rights and updates
   still work.
+  If you open a second copy by hand while an update is switching over, the
+  extra copy steps aside after a few seconds instead of running alongside.
 • If something unexpected goes wrong, a crash window shows a report you can
   copy (personal paths removed), and the report is also saved to the logs.
 • Fixed: closing the window while a button's tooltip was about to appear

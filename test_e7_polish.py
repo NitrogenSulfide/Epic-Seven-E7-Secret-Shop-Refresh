@@ -846,5 +846,70 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertEqual(popen.call_args.kwargs['env'][si.WAIT_ENV_VAR], '1')
 
 
+class InstanceGuardHandoverTests(unittest.TestCase):
+    """A copy that cannot get the lock after an update handover must not keep running beside the holder."""
+
+    class Guard:
+        def __init__(self, free_after=None):
+            self.acquired, self.free_after, self.tries, self.focused = False, free_after, 0, []
+
+        def acquire(self, *, wait_seconds=0.0):
+            self.tries += 1
+            self.acquired = self.free_after is not None and self.tries >= self.free_after
+            return self.acquired
+
+        def focus_existing_window(self, titles=(), *, own_pid=None):
+            self.focused.append(own_pid)
+            return True
+
+    def _app(self, guard, process=None):
+        app = SimpleNamespace(_instance_guard=guard, _deferred_instance_guard=True, process=process,
+                              destroyed=0, timers=[])
+        app.after = lambda _ms, callback: app.timers.append(callback)
+        app.destroy = lambda: setattr(app, 'destroyed', app.destroyed + 1)
+        for name in ('_poll_deferred_instance_guard', '_step_aside_for_other_copy', '_reacquire_instance_guard'):
+            setattr(app, name, getattr(gui.RefreshGui, name).__get__(app))
+        return app
+
+    def _run_timers(self, app, limit=200):
+        while app.timers and limit:
+            app.timers.pop(0)()
+            limit -= 1
+
+    def test_lock_freed_in_time_keeps_running(self):
+        app = self._app(self.Guard(free_after=5))
+        app._poll_deferred_instance_guard()
+        self._run_timers(app)
+        self.assertTrue(app._instance_guard.acquired)
+        self.assertEqual(app.destroyed, 0)
+        self.assertFalse(app._deferred_instance_guard)
+
+    def test_lock_never_freed_steps_aside_and_focuses_other_copy(self):
+        guard = self.Guard()
+        app = self._app(guard)
+        app._poll_deferred_instance_guard()
+        self._run_timers(app)
+        self.assertEqual(guard.tries, 40)
+        self.assertEqual(app.destroyed, 1)
+        self.assertEqual(guard.focused, [os.getpid()])
+
+    def test_never_steps_aside_during_a_live_session(self):
+        process = SimpleNamespace(poll=lambda: None)
+        app = self._app(self.Guard(), process=process)
+        app._poll_deferred_instance_guard()
+        self._run_timers(app, limit=100)
+        self.assertEqual(app.destroyed, 0)
+        self.assertTrue(app.timers)  # still retrying
+
+    def test_failed_reacquire_after_rollback_starts_polling(self):
+        guard = self.Guard()
+        app = self._app(guard)
+        app._deferred_instance_guard = False
+        app._reacquire_instance_guard()
+        self.assertTrue(app._deferred_instance_guard)
+        self._run_timers(app)
+        self.assertEqual(app.destroyed, 1)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
