@@ -22,8 +22,9 @@ with the version; leave its row below for the original reasoning.
 | F7 follow Windows theme | Done (next release) | On for new installs; a saved theme choice or the theme button opts out (`e7_system_theme.py`, polled every 5 s) |
 | F14 diagnostics retention | Done (next release) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
 | Import settings button hidden | Fixed (next release) | The budget estimate box covered it (Advanced grid row clash) |
-| F8 History polish, F12 pause timeout | In progress (Neon builds) | |
-| F9 Test recognition | Approved, Background only (S) | Mouse/ADB disabled with a tooltip |
+| F8 History polish | Done (next release) | Local-time Started column, sortable headings (▲/▼), 500 rows shown (was 25), Delete selected rows (archived first, CSV kept in UTC) |
+| F12 pause timeout | Done (next release) | Advanced > Pause timeout, 5–120 s (default 10); passed as `--pause-limit` only to engines that report `pause limit v1` |
+| F9 Test recognition | Done (next release) | Diagnostics > Test recognition: a Background `--dry-run` session (navigates and recognizes, never Buys or Refreshes, not recorded in History); "Dry run complete" shows as Finished. Disabled in Mouse/ADB with a tooltip |
 | F3 keep PC awake | On hold (user, 2026-11-29) | |
 | L6, L7, F10–F42 (except those above) | Open | See the user's picks below |
 

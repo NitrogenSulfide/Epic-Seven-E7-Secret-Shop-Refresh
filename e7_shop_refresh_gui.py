@@ -67,6 +67,8 @@ DEFAULT_CONTROL_MODE = 'Background'
 # A Background pause that the pointer causes; the engine (e7_background.PAUSE_LIMIT)
 # stops the session if it has not cleared after this many seconds.
 POINTER_PAUSE_LIMIT = 10
+# The engine's MouseStopped reason when a Background dry run reaches Refresh (e7_background_refresh.py).
+DRY_RUN_PASSED = 'Dry run complete:'
 POINTER_PAUSE_REASONS = ('The pointer is moving over the game window',  # engines before 0.2.4 (Windows, moving only)
                          'Move your mouse off the game window')         # any pointer over the game (Linux and Windows)
 
@@ -662,6 +664,8 @@ class RefreshGui(tk.Tk):
         self.finished = False
         self._mouse_failure = None
         self._gold_stop_reason = None
+        self._dry_run_session = False
+        self._dry_run_passed = None
         self._native_mouse_run = False
         self._structured_adb = False
         self._graceful_stop = False
@@ -1709,6 +1713,13 @@ class RefreshGui(tk.Tk):
                                    pady=(0 if inline_logs else self._dp(6), 0))
         self.copy_diagnostics_button.grid(row=0 if inline_logs else 1, column=2,
                                           pady=(0 if inline_logs else self._dp(6), 0))
+        # Test recognition shares the tidy row when it fits, else gets its own row under Open Logs.
+        inline_test = width-self._dp(28) >= self.tidy_check.winfo_reqwidth() + \
+            self.test_recognition_button.winfo_reqwidth() + self._dp(20)
+        self.tidy_check.grid(columnspan=1 if inline_test else 3)
+        self.test_recognition_button.grid(row=2 if inline_test else 3, column=1 if inline_test else 0,
+                                          columnspan=2 if inline_test else 1, sticky='e' if inline_test else 'w',
+                                          padx=0, pady=(self._dp(6), 0))
         self.history_label.configure(wraplength=max(self._dp(250), width-self._dp(12)))
         # Keep Mystic and Friendship adjacent even when the cards wrap.
         minimum_card = max(self.heading_font.measure(t('session.skystone_spent_estimated')) + self._dp(38), self.value_font.measure("12h 59m 59s")) + self._dp(32)
@@ -2320,6 +2331,13 @@ class RefreshGui(tk.Tk):
         self.open_logs_button = ttk.Button(diagnostics_actions, text=t('diagnostics.open_logs'), command=self._open_logs_folder)
         self.open_logs_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
         ThemeHint(self.open_logs_button, lambda: t('diagnostics.open_logs_hint'))
+        # F9: a no-spend dry run; Background only, since only its engine path blocks every spending click.
+        self.test_recognition_button = ttk.Button(diagnostics_actions, text=t('diagnostics.test_recognition'),
+                                                  command=self._test_recognition)
+        self.test_recognition_button.grid(row=3, column=0, sticky='w', pady=(dp(6), 0))  # placed by _layout_dashboard
+        ThemeHint(self.test_recognition_button,
+                  lambda: t('diagnostics.test_recognition_hint') if self.control_mode.get() == 'Background'
+                  else t('diagnostics.test_recognition_background_only'))
         self.copy_diagnostics_button = ttk.Button(diagnostics_actions, text=t('diagnostics.copy'), command=self._copy_diagnostics)
         self.copy_diagnostics_button.grid(row=1, column=2, sticky="e", pady=(dp(6), 0))
         self.history_header = history_header = ttk.Frame(right)
@@ -2927,6 +2945,7 @@ class RefreshGui(tk.Tk):
                                   state='readonly' if mouse else 'normal')
         self.target_label.configure(text=t('connection.game_target') if mouse else t('connection.adb_target'))
         self.start_button.configure(text=t('session.start'), state=tk.NORMAL)
+        self._update_test_recognition_state()
         self.mode_suggestion = None
         self._set_connection_warning('')
         self.home_ui_hint_dismissed = False
@@ -3155,7 +3174,18 @@ class RefreshGui(tk.Tk):
         self._set_connection_warning('')
         self._begin_refresh(settings, mouse_target=target, verify_output=check.stdout)
 
-    def _start_background_refresh(self):
+    def _test_recognition(self):
+        """Run a Background dry run: navigate and recognize, never Buy or Refresh."""
+        if self._restart_pending() or self.control_mode.get() != 'Background':
+            return
+        self._start_background_refresh(dry_run=True)
+
+    def _update_test_recognition_state(self, running=False):
+        if hasattr(self, 'test_recognition_button'):
+            enabled = not running and self.control_mode.get() == 'Background'
+            self.test_recognition_button.state(['!disabled'] if enabled else ['disabled'])
+
+    def _start_background_refresh(self, dry_run=False):
         if self._checking_connection or (self.process and self.process.poll() is None):
             return
         target = self.mouse_windows.get(self.mouse_target.get())
@@ -3188,7 +3218,7 @@ class RefreshGui(tk.Tk):
             self._set_connection_warning(str(error), reveal=True)
             return
         self._set_connection_warning('')
-        self._begin_refresh(settings, mouse_target=target, verify_output=verify_output)
+        self._begin_refresh(settings, mouse_target=target, verify_output=verify_output, dry_run=dry_run)
 
     def _offer_administrator_restart(self, settings, *, reason=None):
         if not messagebox.askyesno(
@@ -3212,7 +3242,7 @@ class RefreshGui(tk.Tk):
         self._release_instance_guard()
         self._close()
 
-    def _begin_refresh(self, settings, *, mouse_target=None, verify_output=None):
+    def _begin_refresh(self, settings, *, mouse_target=None, verify_output=None, dry_run=False):
         verified = verify_output
 
         def verify_engine():
@@ -3276,8 +3306,12 @@ class RefreshGui(tk.Tk):
             # Calibration overrides only these; the chosen items stay as set.
             settings = replace(settings, budget=100, stop_key="esc", random_offset=True, debug=True)
         self.run_settings = settings
-        self.session_estimate.reset(settings.budget, enabled=not settings.debug)
-        self.remaining_time.set('Time remaining: Starting…' if not settings.debug else 'Time remaining: Unavailable during calibration')
+        background = self.control_mode.get() == 'Background' and mouse_target is not None
+        self._dry_run_session = dry_run and background
+        self._dry_run_passed = None
+        self.session_estimate.reset(settings.budget, enabled=not settings.debug and not self._dry_run_session)
+        self.remaining_time.set('Time remaining: ' + t('session.estimate_test_recognition') if self._dry_run_session else
+                                'Time remaining: Starting…' if not settings.debug else 'Time remaining: Unavailable during calibration')
         self.run_id += 1
         run_id = self.run_id
         self.stopping = self.finished = False
@@ -3286,7 +3320,6 @@ class RefreshGui(tk.Tk):
         self._finish_report_reason = None
         self._report_since = time.time()-1
         self._show_report_actions()
-        background = self.control_mode.get() == 'Background' and mouse_target is not None
         self._background_run = background
         self._session_pause_limit = pause_limit if (mouse_target is not None and supports_pause_limit) else POINTER_PAUSE_LIMIT
         self._clear_pointer_alert()
@@ -3335,7 +3368,11 @@ class RefreshGui(tk.Tk):
                         t('mode.mouse_starting') if mouse_target else
                         t('session.preparing'))
         self._set_controls(True)
-        self._event(f"Starting on {mouse_target.title if mouse_target else settings.device} · budget {settings.budget:,.0f} skystone.")
+        if self._dry_run_session:
+            note_en = t('session.test_recognition_starting', 'en', title=mouse_target.title)
+            self._event(note_en, t('session.test_recognition_starting', title=mouse_target.title))
+        else:
+            self._event(f"Starting on {mouse_target.title if mouse_target else settings.device} · budget {settings.budget:,.0f} skystone.")
         if mouse_target is not None and not supports_pause_limit and pause_limit != POINTER_PAUSE_LIMIT:
             note_en = t('settings.pause_limit_engine_fixed', 'en')
             self._event(note_en, t('settings.pause_limit_engine_fixed'))
@@ -3349,6 +3386,7 @@ class RefreshGui(tk.Tk):
             arguments += ['--trace-input'] if settings.trace_input else []
             arguments += ['--buy-friendship'] if settings.buy_friendship else []
             arguments += skip_items
+            arguments += ['--dry-run'] if self._dry_run_session else []
         elif mouse_target is not None:
             arguments += ['--mouse-session',json.dumps(dict(handle=mouse_target.handle,pid=mouse_target.pid,
                           title=mouse_target.title,rectangle=mouse_target.rectangle,render_handle=mouse_target.render_handle,
@@ -3488,7 +3526,8 @@ class RefreshGui(tk.Tk):
             self.pointer_alert.set('')
 
     def _update_remaining_time(self, observed_at=None):
-        if not self._session_started or self.finished or self.stopping or self.stop_key_pressed or self._mouse_failure or self._gold_stop_reason:
+        if (not self._session_started or self.finished or self.stopping or self.stop_key_pressed or self._mouse_failure
+                or self._gold_stop_reason or self._dry_run_session):
             return
         estimate = self.session_estimate
         if self.run_settings.debug:
@@ -3542,6 +3581,9 @@ class RefreshGui(tk.Tk):
                 if line.startswith('E7GUI_GOLD_LIMIT_REACHED '):
                     self._gold_stop_reason = reason
                     self.status.set('Stopped')
+                elif self._dry_run_session and line.startswith('E7GUI_MOUSE_STOPPED ') and reason.startswith(DRY_RUN_PASSED):
+                    self._dry_run_passed = reason  # the expected end of a recognition test, not a failure
+                    self.status.set('Finished')
                 else:
                     self._mouse_failure = reason
                     self.status.set('Needs attention')
@@ -3789,6 +3831,11 @@ class RefreshGui(tk.Tk):
             self.progress_text.set(t('session.stopped_reason_hint'))
             self._play_session_sound("attention")
             self._flash_taskbar()
+        elif self._dry_run_passed and process.returncode == 0 and not self.stopping and not self.stop_key_pressed:
+            self.status.set('Finished')
+            reason = self._dry_run_passed
+            self.progress_text.set(t('session.test_recognition_passed'))
+            self._play_session_sound("finished")
         elif self.stopping or self.stop_key_pressed or (process.returncode == 0 and (
                 self._gold_stop_reason or (self.run_settings and self.run_settings.debug and self._session_started and not self.finished))):
             self.status.set("Stopped")
@@ -3836,6 +3883,7 @@ class RefreshGui(tk.Tk):
         self.open_logs_button.state(['disabled'] if running and self.control_mode.get() != 'ADB' else ['!disabled'])
         self.start_button.configure(state=tk.DISABLED if running else tk.NORMAL)
         self.stop_button.configure(state=tk.NORMAL if running else tk.DISABLED)
+        self._update_test_recognition_state(running)
         if not running and self.control_mode.get() != 'ADB':
             self.device_box.state(['readonly'])
             self._update_mouse_selection()

@@ -14,7 +14,7 @@ import e7_shop_refresh_gui as gui
 REPO = Path(__file__).resolve().parent
 # Engine modules that print Navigation lines or produce pause reasons.
 ENGINE_FILES = ('e7_shop_flow.py', 'E7ADBShopRefresh.py', 'e7_background.py',
-                'e7_native_mouse.py', 'e7_windows_capture.py')
+                'e7_native_mouse.py', 'e7_windows_capture.py', 'e7_background_refresh.py')
 SAMPLES = {'item': 'Mystic medal', 'operation': 'refresh', 'seconds': '10',
            'what': 'Covenant bookmark purchase', 'x': '12', 'y': '34'}
 

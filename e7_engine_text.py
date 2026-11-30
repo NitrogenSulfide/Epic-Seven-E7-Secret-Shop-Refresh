@@ -48,6 +48,7 @@ MESSAGE_KEYS = (
     'engine.pause.mouse_target_covered',
     'engine.pause.not_foreground',
     'engine.pause.view_covered',
+    'engine.dry_run_complete',
 )
 
 # Placeholders whose value is itself engine wording (an item or an action);
