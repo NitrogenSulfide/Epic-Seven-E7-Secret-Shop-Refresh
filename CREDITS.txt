@@ -14,6 +14,9 @@ Original sounds use VCSL and VSCO 2 CE sample libraries.
 https://opengameart.org/content/ui-sound-effects-button-clicks-user-feedback-notifications
 https://creativecommons.org/publicdomain/zero/1.0/
 
+"Needs attention" alert (attention.wav): original synthesized tone made by
+tools/make_attention_sound.py for this project; no samples. Same licence as the software.
+
 "Covenant!" / "Mystic!" purchase voice: ElevenLabs text-to-speech, voice "Laura",
 generated 2026-11-24 under the owner's paid ElevenLabs subscription.
 
