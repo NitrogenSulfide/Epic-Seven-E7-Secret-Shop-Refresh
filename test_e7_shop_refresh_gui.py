@@ -654,14 +654,15 @@ class GuiTests(unittest.TestCase):
         self.assertIn('requested=323.0ms, measured=325.0ms', copy.call_args.args[0])
 
     def test_export_includes_all_rows_beyond_recent_view(self):
-        self.history.write_text('Duration,Skystone spent,Gold spent,Covenant bookmark,Mystic medal\n' + '10,3,0,0,0\n'*30)
+        total = gui.HISTORY_VIEW_LIMIT + 5
+        self.history.write_text('Duration,Skystone spent,Gold spent,Covenant bookmark,Mystic medal\n' + '10,3,0,0,0\n'*total)
         self.app.refresh_history()
-        self.assertEqual(len(self.app.history.get_children()), 25)
+        self.assertEqual(len(self.app.history.get_children()), gui.HISTORY_VIEW_LIMIT)
         destination = self.root / 'all-sessions.xlsx'
         with patch.object(gui.filedialog, 'asksaveasfilename', return_value=str(destination)), patch.object(gui, 'export_sessions') as export:
             self.app._export_history()
-        self.assertEqual(len(export.call_args.args[1]), 30)
-        self.assertIn('all 30', self.app.history_notice.get())
+        self.assertEqual(len(export.call_args.args[1]), total)
+        self.assertIn(f'all {total}', self.app.history_notice.get())
 
     def test_structured_adb_stop_sends_stop_without_immediate_termination(self):
         self.start_fake(stall=True)

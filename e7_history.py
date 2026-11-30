@@ -1,11 +1,14 @@
 """Versioned session records, lossless legacy CSV migration and Excel export."""
 from collections import deque
+from collections.abc import Mapping
 import csv
 from datetime import datetime, timezone
+import io
 import json
 import math
 from pathlib import Path
 import tempfile
+import time
 import uuid
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -54,6 +57,170 @@ def read_sessions(path, limit=None):
         fields = reader.fieldnames or []
         records = (_normalize(row, fields) for row in reader)
         return list(deque(records, maxlen=limit)) if limit is not None else list(records)
+
+
+class HistoryChangedError(ValueError):
+    """Raised when the history CSV changed before a targeted deletion."""
+
+
+def local_time_text(value, *, tz=None):
+    """Format an aware ISO timestamp in local time (or tz); keep naive/unparseable text as before."""
+    text = '' if value is None else str(value)
+    stripped = text.strip()
+    if stripped:
+        try:
+            parsed = datetime.fromisoformat(stripped)
+            if parsed.tzinfo is not None:
+                local = parsed.astimezone(tz)
+                return (f'{local.year:04d}-{local.month:02d}-{local.day:02d} '
+                        f'{local.hour:02d}:{local.minute:02d}:{local.second:02d}')
+        except (ValueError, OverflowError, OSError):
+            pass
+    return text.replace('T', ' ').replace('+00:00', '')
+
+
+def started_sort_key(value):
+    """Comparable sort key for a Started at value, or None when empty or unparseable."""
+    if value in (None, ''):
+        return None
+    stripped = str(value).strip()
+    if not stripped:
+        return None
+    try:
+        parsed = datetime.fromisoformat(stripped)
+        if parsed.tzinfo is not None:
+            return (0, parsed.astimezone(timezone.utc))
+        return (1, parsed)
+    except (ValueError, OverflowError):
+        return None
+
+
+class _LineTracker:
+    def __init__(self, lines):
+        self._lines = lines
+        self.pos = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.pos >= len(self._lines):
+            raise StopIteration
+        line = self._lines[self.pos]
+        self.pos += 1
+        return line
+
+
+def _raw_to_dict(raw_row, fieldnames):
+    record = dict(zip(fieldnames, raw_row))
+    if len(fieldnames) < len(raw_row):
+        record[None] = raw_row[len(fieldnames):]
+    elif len(fieldnames) > len(raw_row):
+        for key in fieldnames[len(raw_row):]:
+            record[key] = None
+    return record
+
+
+def _parse_csv_records(raw_bytes):
+    """Split raw CSV bytes into (bom, header_bytes, header_fields, chunks).
+
+    Each chunk is (data_index_or_None, raw_fields_list_or_None, raw_chunk_bytes).
+    Blank lines keep data_index=None to match csv.DictReader skipping them while
+    preserving untouched lines byte-for-byte.
+    """
+    bom = b'\xef\xbb\xbf' if raw_bytes.startswith(b'\xef\xbb\xbf') else b''
+    text = raw_bytes[len(bom):].decode('utf-8')
+    lines = list(io.StringIO(text, newline=''))
+    tracker = _LineTracker(lines)
+    reader = csv.reader(tracker, strict=True)
+    start = tracker.pos
+    header = next(reader, None)
+    if header is None:
+        return bom, b'', [], []
+    header_bytes = ''.join(lines[start:tracker.pos]).encode('utf-8')
+    chunks = []
+    data_index = 0
+    while True:
+        start = tracker.pos
+        try:
+            raw_row = next(reader)
+        except StopIteration:
+            break
+        chunk_bytes = ''.join(lines[start:tracker.pos]).encode('utf-8')
+        if not raw_row:
+            chunks.append((None, None, chunk_bytes))
+        else:
+            chunks.append((data_index, raw_row, chunk_bytes))
+            data_index += 1
+    return bom, header_bytes, header, chunks
+
+
+def read_sessions_indexed(path, limit=None):
+    """Return [(data_index, normalized_row, raw_row_tuple), ...] for the last limit sessions."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    _, _, fields, chunks = _parse_csv_records(path.read_bytes())
+    records = (
+        (index, _normalize(_raw_to_dict(raw_row, fields), fields), tuple(raw_row))
+        for index, raw_row, _ in chunks if index is not None
+    )
+    return list(deque(records, maxlen=limit)) if limit is not None else list(records)
+
+
+def delete_sessions(path, row_indexes, expected_rows, archive_dir=None):
+    """Archive the exact original CSV, then atomically rewrite it without the verified rows."""
+    path = Path(path)
+    indexes = list(row_indexes)
+    if not indexes:
+        raise ValueError('No sessions selected to delete.')
+    if any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in indexes):
+        raise ValueError('Invalid session row index.')
+    if len(set(indexes)) != len(indexes):
+        raise ValueError('Duplicate session row index.')
+    if isinstance(expected_rows, Mapping):
+        if any(index not in expected_rows for index in indexes):
+            raise ValueError('expected_rows must contain every row index.')
+        pairs = [(index, expected_rows[index]) for index in indexes]
+    else:
+        expected = list(expected_rows)
+        if len(expected) != len(indexes):
+            raise ValueError('expected_rows must match row_indexes.')
+        pairs = list(zip(indexes, expected))
+    if not path.exists():
+        raise HistoryChangedError('History file no longer exists.')
+    original = path.read_bytes()
+    bom, header_bytes, fields, chunks = _parse_csv_records(original)
+    by_index = {index: raw_row for index, raw_row, _ in chunks if index is not None}
+    for index, expected_row in pairs:
+        if index not in by_index:
+            raise HistoryChangedError(f'Session row {index} is no longer in the history file.')
+        actual = by_index[index]
+        if isinstance(expected_row, Mapping):
+            if _normalize(_raw_to_dict(actual, fields), fields) != dict(expected_row):
+                raise HistoryChangedError(f'Session row {index} changed in the history file.')
+        else:
+            if isinstance(expected_row, (str, bytes)) or tuple(actual) != tuple(expected_row):
+                raise HistoryChangedError(f'Session row {index} changed in the history file.')
+    folder = Path(archive_dir) if archive_dir is not None else path.parent / 'archive'
+    folder.mkdir(parents=True, exist_ok=True)
+    archive = folder / f'{path.stem}-{time.time_ns()}-{uuid.uuid4().hex}.csv'
+    with archive.open('xb') as file:
+        file.write(original)
+    remove = set(indexes)
+    rewritten = bom + header_bytes + b''.join(
+        chunk for index, _, chunk in chunks if index not in remove
+    )
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent, suffix='.csv.tmp', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(rewritten)
+        temporary.replace(path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+    return archive
 
 
 def append_session(path, record):

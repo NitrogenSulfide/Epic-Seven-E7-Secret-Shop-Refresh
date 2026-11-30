@@ -24,7 +24,9 @@ from e7_i18n import LANGUAGES, current_locale, set_locale, supported_locale, t
 from e7_engine_text import engine_text, navigation_text
 from e7_timing import MIN_TAP_DELAY
 from e7_engine_protocol import MAX_BUDGET, MAX_GOLD_CAP, RunSettings, validate_settings, EngineProtocol
-from e7_history import history_mode, read_sessions, export_sessions
+from e7_history import (HistoryChangedError, delete_sessions, export_sessions,
+                        history_mode, local_time_text, read_sessions,
+                        read_sessions_indexed, started_sort_key)
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
 from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon, star_icon
@@ -135,6 +137,20 @@ STATUS_LABELS = {
 # Expected buys of each item per skystone spent, for the budget estimates.
 COVENANT_RATE, MYSTIC_RATE = 0.006602509, 0.001700646
 AUTOSAVE_DELAY_MS = 700
+HISTORY_VIEW_LIMIT = 500
+HISTORY_NUMERIC_COLUMNS = {
+    'duration': 'Duration',
+    'skystone': 'Skystone spent',
+    'gold': 'Gold spent',
+    'cov': 'Covenant bookmark',
+    'mys': 'Mystic medal',
+    'friend': 'Friendship points',
+}
+HISTORY_TEXT_COLUMNS = {
+    'mode': 'Mode',
+    'control': 'Control mode',
+    'outcome': 'Outcome',
+}
 
 
 def whole_number_up_to(maximum):
@@ -538,6 +554,25 @@ def number_text(value, *, localized=False):
     return localized_number(n, ',.0f') if localized else f"{n:,.0f}"
 
 
+def _history_sort_value(row, column):
+    if column in HISTORY_NUMERIC_COLUMNS:
+        raw = row.get(HISTORY_NUMERIC_COLUMNS[column])
+        if raw in (None, ''):
+            return None
+        try:
+            number = float(raw)
+        except (ValueError, TypeError):
+            return None
+        return number if math.isfinite(number) else None
+    if column == 'started':
+        return started_sort_key(row.get('Started at'))
+    if column in HISTORY_TEXT_COLUMNS:
+        raw = row.get(HISTORY_TEXT_COLUMNS[column])
+        text = '' if raw is None else str(raw).strip()
+        return text.casefold() if text else None
+    return None
+
+
 class RefreshGui(tk.Tk):
     def __init__(self):
         enable_dpi_awareness()
@@ -635,6 +670,9 @@ class RefreshGui(tk.Tk):
         self.tap_jitter_text = tk.StringVar()
         self.details_expanded = False
         self._history_signature = None
+        self._history_sort = None
+        self._history_items = {}
+        self._history_order = []
         self.status = tk.StringVar(value="Ready")
         self.status_label = tk.StringVar(value=t('status.ready'))
         self.status.trace_add('write', self._update_status_label)
@@ -2241,17 +2279,22 @@ class RefreshGui(tk.Tk):
         history_header.grid(row=5, column=0, sticky="ew", pady=(16, 6))
         history_header.columnconfigure(0, weight=1)
         ttk.Label(history_header, text=t('history.title'), font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w")
-        self.clear_history_button = ttk.Button(history_header, text=t('history.clear'), command=self._clear_history)
-        self.clear_history_button.grid(row=0, column=2)
         self.export_history_button = ttk.Button(history_header, text=t('history.export_excel'), command=self._export_history)
         self.export_history_button.grid(row=0, column=1, padx=(dp(8), dp(8)))
+        self.delete_history_button = ttk.Button(history_header, text=t('history.delete'), command=self._delete_selected_history)
+        self.delete_history_button.grid(row=0, column=2, padx=(0, dp(8)))
+        self.delete_history_button.state(['disabled'])
+        self.clear_history_button = ttk.Button(history_header, text=t('history.clear'), command=self._clear_history)
+        self.clear_history_button.grid(row=0, column=3)
         self.export_history_hint = ThemeHint(self.export_history_button, lambda: t('history.export_hint'))
+        self.delete_history_hint = ThemeHint(self.delete_history_button, lambda: t('history.delete_hint'))
         self.clear_history_hint = ThemeHint(self.clear_history_button, lambda: t('history.clear_hint'))
         self.history_frame = history_frame = ttk.Frame(right)
         history_frame.grid(row=6, column=0, sticky="nsew")
         history_frame.columnconfigure(0, weight=1)
         history_frame.rowconfigure(0, weight=1)
         self.history = ttk.Treeview(history_frame, columns=("mode", "duration", "skystone", "gold", "cov", "mys", "friend", "started", "control", "outcome"), show="headings", height=6)
+        self._history_headings = {}
         for key, label, sample in (
             ('mode', t('history.column_mode'), 'Unknown'),
             ('duration', t('history.column_duration'), '12h 59m 59s'),
@@ -2261,22 +2304,26 @@ class RefreshGui(tk.Tk):
             ('mys', t('history.column_mystic'), '9,999'),
             ('friend', t('history.column_friendship'), '9,999'),
         ):
-            self.history.heading(key, text=label, anchor=tk.W if key in ("mode", "duration") else tk.E)
-            column_width = max(self.heading_font.measure(label), self.ui_font.measure(sample)) + dp(24)
+            self._history_headings[key] = label
+            self.history.heading(key, text=label, anchor=tk.W if key in ("mode", "duration") else tk.E,
+                                 command=lambda col=key: self._sort_history(col))
+            column_width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(24)
             self.history.column(key, width=column_width, minwidth=column_width, anchor=tk.W if key in ("mode", "duration") else tk.E, stretch=key != 'mode')
         for key, label, sample in (
             ('started', t('history.column_started'), '2026-10-05 14:30:00'),
             ('control', t('history.column_control'), 'Unknown'),
             ('outcome', t('history.column_outcome'), 'Unknown (legacy)'),
         ):
-            width = max(self.heading_font.measure(label), self.ui_font.measure(sample)) + dp(24)
-            self.history.heading(key, text=label, anchor=tk.W)
+            self._history_headings[key] = label
+            width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(24)
+            self.history.heading(key, text=label, anchor=tk.W, command=lambda col=key: self._sort_history(col))
             self.history.column(key, width=width, minwidth=width, anchor=tk.W, stretch=False)
         self.history.bind('<<TreeviewSelect>>', self._history_selected)
+        self.history.bind('<Delete>', self._delete_selected_history)
         self.history.tag_configure("even", background="#f1f5f9")
         self.history.tag_configure('debug', background='#fff4d6', foreground='#92400e')
         self.history.grid(row=0, column=0, sticky="nsew")
-        yscroll = ttk.Scrollbar(history_frame, orient=tk.VERTICAL, command=self.history.yview)
+        self.history_yscroll = yscroll = ttk.Scrollbar(history_frame, orient=tk.VERTICAL, command=self.history.yview)
         yscroll.grid(row=0, column=1, sticky="ns")
         self.history_xscroll = ttk.Scrollbar(history_frame, orient=tk.HORIZONTAL, command=self.history.xview)
         self.history_xscroll.grid(row=1, column=0, sticky="ew")
@@ -3637,6 +3684,7 @@ class RefreshGui(tk.Tk):
         self._update_tap_jitter(running=running)
         self.clear_history_button.state(['disabled'] if running else ['!disabled'])
         self.export_history_button.state(['disabled'] if running else ['!disabled'])
+        self._update_delete_history_state(running=running)
         self.open_logs_button.state(['disabled'] if running and self.control_mode.get() != 'ADB' else ['!disabled'])
         self.start_button.configure(state=tk.DISABLED if running else tk.NORMAL)
         self.stop_button.configure(state=tk.NORMAL if running else tk.DISABLED)
@@ -3837,39 +3885,118 @@ class RefreshGui(tk.Tk):
 
     def refresh_history(self):
         try:
-            rows = read_sessions(HISTORY_FILE, limit=25)
+            entries = read_sessions_indexed(HISTORY_FILE, limit=HISTORY_VIEW_LIMIT)
         except (OSError, csv.Error, UnicodeError) as exc:
             self.history_notice.set(t('history.read_error'))
             self._append_log(f"History read failed: {exc}\n")
             return
         self._history_reasons = {}
+        self._history_items = {}
+        self._history_order = []
         self.history.delete(*self.history.get_children())
-        for i, row in enumerate(reversed(rows)):
+        for i, (row_index, row, raw_row) in enumerate(reversed(entries)):
             mode = row['Mode']
             tags = ('debug',) if mode == 'Debug' else ('even',) if i % 2 == 0 else ()
             counts = (number_text(row.get(key), localized=True) for key in (
                 'Skystone spent', 'Gold spent', 'Covenant bookmark', 'Mystic medal', 'Friendship points'))
             item = self.history.insert('', tk.END, tags=tags, values=(
                 mode, duration_text(row.get('Duration')), *counts,
-                row.get('Started at', '').replace('T', ' ').replace('+00:00', ''),
+                local_time_text(row.get('Started at', '')),
                 row.get('Control mode', 'Unknown'), row.get('Outcome', 'Unknown (legacy)')))
-            if not hasattr(self, '_history_reasons'):
-                self._history_reasons = {}
             self._history_reasons[item] = row.get('Reason', '')
-        if len(rows) == 1:
+            self._history_items[item] = {'index': row_index, 'row': row, 'raw': raw_row}
+            self._history_order.append(item)
+        if getattr(self, '_history_sort', None) is not None:
+            self._apply_history_sort()
+        if len(entries) == 1:
             notice = t('history.recent_single')
-        elif rows:
-            notice = t('history.recent_count', count=len(rows))
+        elif entries:
+            notice = t('history.recent_count', count=len(entries))
         else:
             notice = t('history.empty')
         self.history_notice.set(notice)
         self._history_signature = self._get_history_signature()
+        self._update_delete_history_state()
+
+    def _sort_history(self, column):
+        if column not in self._history_headings:
+            return
+        current = getattr(self, '_history_sort', None)
+        descending = not current[1] if current and current[0] == column else False
+        self._history_sort = (column, descending)
+        self._apply_history_sort()
+
+    def _apply_history_sort(self):
+        active_col, descending = getattr(self, '_history_sort', None) or (None, False)
+        arrow = ' ▼' if descending else ' ▲'
+        for key, label in self._history_headings.items():
+            self.history.heading(key, text=f'{label}{arrow}' if key == active_col else label)
+        if active_col is None:
+            return
+        present, missing = [], []
+        for item in self._history_order:
+            if not self.history.exists(item):
+                continue
+            value = _history_sort_value(self._history_items[item]['row'], active_col)
+            if value is None:
+                missing.append(item)
+            else:
+                present.append((value, item))
+        present.sort(key=lambda pair: pair[0], reverse=descending)
+        ordered = [item for _, item in present] + missing
+        for i, item in enumerate(ordered):
+            self.history.move(item, '', i)
+            mode = self._history_items[item]['row']['Mode']
+            tags = ('debug',) if mode == 'Debug' else ('even',) if i % 2 == 0 else ()
+            self.history.item(item, tags=tags)
+
+    def _update_delete_history_state(self, *, running=None):
+        if not hasattr(self, 'delete_history_button'):
+            return
+        if running is None:
+            running = self._checking_connection or (self.process is not None and self.process.poll() is None)
+        has_selection = bool(self.history.selection())
+        self.delete_history_button.state(['disabled'] if running or not has_selection else ['!disabled'])
 
     def _history_selected(self, _event=None):
         selected = self.history.selection()
         if selected:
             reason = self._history_reasons.get(selected[0], '')
             self.history_notice.set(reason or t('history.no_end_reason'))
+        self._update_delete_history_state()
+
+    def _delete_selected_history(self, _event=None):
+        if self._checking_connection or (self.process and self.process.poll() is None):
+            return
+        selected = self.history.selection()
+        if not selected:
+            return
+        targets = [self._history_items[item] for item in selected if item in self._history_items]
+        if not targets:
+            return
+        count = len(targets)
+        confirm_text = (t('history.delete_confirm_single', folder=HISTORY_FILE.parent / 'archive')
+                        if count == 1 else
+                        t('history.delete_confirm_many', count=count, folder=HISTORY_FILE.parent / 'archive'))
+        if not messagebox.askyesno(t('history.delete_title'), confirm_text, parent=self):
+            return
+        row_indexes = [entry['index'] for entry in targets]
+        expected_rows = [entry['raw'] for entry in targets]
+        try:
+            delete_sessions(HISTORY_FILE, row_indexes, expected_rows, HISTORY_FILE.parent / 'archive')
+        except HistoryChangedError as exc:
+            self._append_log(f'History delete failed: {exc}\n')
+            messagebox.showerror(t('history.delete_error'), t('history.delete_changed'), parent=self)
+            return
+        except (OSError, csv.Error, UnicodeError, ValueError) as exc:
+            self._append_log(f'History delete failed: {exc}\n')
+            messagebox.showerror(t('history.delete_error'), str(exc), parent=self)
+            return
+        self.refresh_history()
+        event_en = 'Deleted 1 session from history.' if count == 1 else f'Deleted {count} sessions from history.'
+        notice = t('history.deleted_single') if count == 1 else t('history.deleted_count', count=count)
+        self._event(event_en, notice)
+        self.history_notice.set(notice)
 
     def _export_history(self):
         if self._checking_connection or (self.process and self.process.poll() is None):
