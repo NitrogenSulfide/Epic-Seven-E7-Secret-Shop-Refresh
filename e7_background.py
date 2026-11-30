@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from e7_native_mouse import MouseStopped, MouseRecheckRequired
+from e7_native_mouse import MouseStopped, MouseRecheckRequired, validate_pause_limit
 from e7_windows_capture import game_view
 
 STEAM_APP_ID = 5019180
@@ -231,7 +231,8 @@ class BackgroundGame:
 
     native_stove = True
 
-    def __init__(self, active, *, window=None, wine=None, session=None):
+    def __init__(self, active, *, window=None, wine=None, session=None, pause_limit=PAUSE_LIMIT):
+        self.pause_limit = PAUSE_LIMIT if pause_limit is None else validate_pause_limit(pause_limit)
         self.active = active
         if os.name == 'nt':
             self.window = window or WinGameWindow()
@@ -262,6 +263,7 @@ class BackgroundGame:
         self.pause_revision = 0
 
     def guard(self, *, action=False, point=None, held=False):
+        limit = getattr(self, 'pause_limit', PAUSE_LIMIT)
         deadline = announced = None
         while True:
             active = self.active()
@@ -284,7 +286,7 @@ class BackgroundGame:
             if deadline is None:
                 self.pause_revision += 1
                 print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason': problem}), flush=True)
-                deadline = time.monotonic()+PAUSE_LIMIT
+                deadline = time.monotonic()+limit
                 announced = problem
             elif problem != announced:
                 # The same pause, a new reason (e.g. restored, but the pointer
@@ -292,7 +294,7 @@ class BackgroundGame:
                 print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason': problem}), flush=True)
                 announced = problem
             if time.monotonic() >= deadline:
-                raise MouseStopped(problem+f' No input sent while paused; it did not clear within {PAUSE_LIMIT} seconds.')
+                raise MouseStopped(problem+f' No input sent while paused; it did not clear within {limit} seconds.')
             time.sleep(.1)
 
     def _capture_once(self):

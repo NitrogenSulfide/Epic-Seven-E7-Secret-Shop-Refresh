@@ -515,5 +515,8 @@
   "crash.message_no_file": "O aplicativo encontrou um erro inesperado (não foi possível salvar o log de falha).\n\nVocê pode copiar abaixo um relatório pronto para colar no GitHub ou Reddit.",
   "settings.plain_background": "Fundo simples (janela mais rápida ao mover)",
   "settings.plain_background_hint": "Desativa a arte translúcida e desenha painéis sólidos. Experimente se mover ou redimensionar a janela parecer lento.",
-  "settings.follow_system_theme": "Seguir o tema claro/escuro do Windows"
+  "settings.follow_system_theme": "Seguir o tema claro/escuro do Windows",
+  "settings.pause_limit": "Limite de pausa (s)",
+  "settings.pause_limit_hint": "Tempo que uma sessão pausada nos modos Mouse ou Segundo plano aguarda o jogo ficar visível e pronto novamente antes de encerrar (5–120 segundos). Sem efeito no modo ADB.",
+  "settings.pause_limit_engine_fixed": "A engine instalada usa um limite de pausa fixo de 10 s; o tempo personalizado não foi aplicado."
 }

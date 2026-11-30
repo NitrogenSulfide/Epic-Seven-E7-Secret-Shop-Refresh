@@ -11,6 +11,31 @@ except ImportError:
     ImageGrab = None
 from e7_windows_capture import WindowsCapture, game_view
 
+PAUSE_LIMIT = 10
+MIN_PAUSE_LIMIT = 5
+MAX_PAUSE_LIMIT = 120
+
+
+def validate_pause_limit(value):
+    """Validate a pause timeout in whole seconds (5–120)."""
+    if isinstance(value, bool):
+        raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
+    if isinstance(value, int):
+        seconds = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text or not text.isascii() or not text.isdigit():
+            raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
+        digits = text.lstrip('0') or '0'
+        if len(digits) > len(str(MAX_PAUSE_LIMIT)):
+            raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
+        seconds = int(digits)
+    else:
+        raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
+    if not MIN_PAUSE_LIMIT <= seconds <= MAX_PAUSE_LIMIT:
+        raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
+    return seconds
+
 
 class MouseStopped(RuntimeError):
     pass
@@ -160,7 +185,9 @@ def release_native_button():
 
 
 class WindowsMouse:
-    def __init__(self, target, active, *, backend=None, grabber=None, lookup=process_name, sender=None):
+    def __init__(self, target, active, *, backend=None, grabber=None, lookup=process_name, sender=None,
+                 pause_limit=PAUSE_LIMIT):
+        self.pause_limit = PAUSE_LIMIT if pause_limit is None else validate_pause_limit(pause_limit)
         if ImageGrab is None and grabber is None:
             raise ValueError('Mouse mode needs Pillow. Use the bundled player EXE.')
         if backend is None:
@@ -182,6 +209,7 @@ class WindowsMouse:
         self.pause_revision = 0
 
     def guard(self, *, action=False, point=None, held=False):
+        limit = getattr(self, 'pause_limit', PAUSE_LIMIT)
         deadline = announced = None
         while True:
             active = self.active()
@@ -221,7 +249,7 @@ class WindowsMouse:
                 details=getattr(self.backend,'visibility_details',None)
                 if isinstance(details,dict):
                     print('E7GUI_MOUSE_COVERAGE '+json.dumps(details),flush=True)
-                deadline = time.monotonic()+10
+                deadline = time.monotonic()+limit
                 announced = reason
             elif reason != announced:
                 print('E7GUI_MOUSE_PAUSED '+json.dumps({'reason':reason}),flush=True)
@@ -230,7 +258,7 @@ class WindowsMouse:
                     print('E7GUI_MOUSE_COVERAGE '+json.dumps(details),flush=True)
                 announced = reason
             if time.monotonic() >= deadline:
-                raise MouseStopped(reason+' No input sent while paused; focus did not return within 10 seconds.')
+                raise MouseStopped(reason+f' No input sent while paused; focus did not return within {limit} seconds.')
             time.sleep(.1)
 
     def _capture_once(self):

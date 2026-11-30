@@ -113,7 +113,8 @@ fallback while held. Parent cleanup also releases after forced termination.
 Native drag scrolling has fake-input verification and still needs a live check.
 Native capture samples the client
 interior; each action checks its exact destination. Focus/coverage changes pause
-input for up to 10 seconds; resumed capture discards stale frames and renews recognition timeouts. Changed geometry or a stale prepared click stops it.
+input for up to 10 seconds by default (`--pause-limit SECONDS`, whole seconds 5–120,
+for Mouse and Background sessions; advertised in `--verify` as `pause limit v1`); resumed capture discards stale frames and renews recognition timeouts. Changed geometry or a stale prepared click stops it.
 Item detection is restricted to the shop icon column; Buy and confirmation clicks
 use observed button bounds. rc34 adds native name/price recognition when a currency
 icon does not match: the summon category, full Covenant Bookmark/Mystic Medal

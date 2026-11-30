@@ -40,7 +40,8 @@ import e7_update_install as update_install
 from e7_tracker import CompactTracker, remaining_label
 from e7_report import build_report, anonymize, latest_failure, system_name
 from e7_setup import missing_references, has_builtin_references, RecognitionSetup, verify_setup_engine
-from e7_native_mouse import activate_native_target, release_native_button, MouseElevationRequired
+from e7_native_mouse import (activate_native_target, release_native_button, MouseElevationRequired,
+                             MIN_PAUSE_LIMIT, MAX_PAUSE_LIMIT, validate_pause_limit)
 from e7_elevation import restart_as_administrator, restart_command, ElevationCancelled
 from e7_connection import check_connection, ConnectionCheck, endpoint_key
 from e7_windows_capture import WindowsCapture
@@ -173,6 +174,19 @@ def clamp_saved_amount(text, maximum):
     if len(digits) > len(str(maximum)):  # also avoids int() on huge strings
         return str(maximum)
     return str(min(int(digits), maximum))
+
+
+def clamp_pause_limit(text, default=POINTER_PAUSE_LIMIT):
+    """Normalize a saved pause timeout (whole seconds, 5–120); garbage falls back to default."""
+    text = str(text).strip()
+    if not re.fullmatch(r'-?[0-9]+', text):
+        return default
+    if text.startswith('-'):
+        return MIN_PAUSE_LIMIT
+    digits = text.lstrip('0') or '0'
+    if len(digits) > len(str(MAX_PAUSE_LIMIT)):
+        return MAX_PAUSE_LIMIT
+    return max(MIN_PAUSE_LIMIT, min(MAX_PAUSE_LIMIT, int(digits)))
 
 
 ENGINE_LOCATION_FILE = PROJECT_DIR / "engine-location.ini"
@@ -670,6 +684,9 @@ class RefreshGui(tk.Tk):
         self.random_offset = tk.BooleanVar(value=True)
         self.tap_jitter = tk.DoubleVar(value=0.03)
         self.tap_jitter_text = tk.StringVar()
+        self.pause_limit = tk.StringVar(value=str(POINTER_PAUSE_LIMIT))
+        self._last_valid_pause_limit = POINTER_PAUSE_LIMIT
+        self._saved_pause_limit = POINTER_PAUSE_LIMIT
         self.details_expanded = False
         self._history_signature = None
         self._history_sort = None
@@ -704,6 +721,7 @@ class RefreshGui(tk.Tk):
         self._pointer_reason = ''
         self._pointer_deadline = None
         self._pointer_job = None
+        self._session_pause_limit = POINTER_PAUSE_LIMIT
         self._background_run = False
         # One muted line under the compact bar: what is happening and what to do.
         self.compact_hint = tk.StringVar(value='')
@@ -1167,7 +1185,7 @@ class RefreshGui(tk.Tk):
         style.configure('Alert.TLabel', foreground='#fca5a5' if dark else '#b91c1c')
         style.configure('Status.TLabel', foreground=('#fbbf24' if dark else '#92400e') if self.status.get() in ('Waiting for game','Waiting for game window') else ('#60a5fa' if dark else '#2563eb'))
         self._style_home_ui_banner()
-        for name in ('TEntry', 'TCombobox'):
+        for name in ('TEntry', 'TCombobox', 'TSpinbox'):
             style.configure(name, background=field, fieldbackground=field, foreground=fg, insertcolor=fg, bordercolor=border, lightcolor=border, darkcolor=border, arrowcolor=fg)
             style.map(name, background=[('disabled', bg), ('readonly', field)], fieldbackground=[('disabled', bg), ('readonly', field)], foreground=[('disabled', muted), ('readonly', fg)], arrowcolor=[('disabled', muted), ('!disabled', fg)])
         for name in ('TButton', 'Treeview.Heading'):
@@ -1807,6 +1825,7 @@ class RefreshGui(tk.Tk):
         style.configure("TButton", font=self.ui_font, padding=(dp(12), dp(7)))
         style.configure("TEntry", font=self.ui_font, padding=dp(5))
         style.configure("TCombobox", font=self.ui_font, padding=dp(5), arrowsize=dp(20))
+        style.configure("TSpinbox", font=self.ui_font, padding=dp(5), arrowsize=dp(16))
         style.configure("TScrollbar", arrowsize=dp(16))
         style.configure("TNotebook", background="#e2e8f0", bordercolor="#cbd5e1", tabmargins=(dp(2), dp(2), dp(2), 0))
         style.configure("TNotebook.Tab", font=self.ui_font, padding=(dp(12), dp(6)), foreground="#1e293b", bordercolor="#94a3b8")
@@ -2058,8 +2077,23 @@ class RefreshGui(tk.Tk):
                                                   command=self._change_follow_system_theme)
         if os.name == 'nt':  # only Windows has the setting to follow
             self.follow_theme_check.grid(row=10, column=0, sticky="w", pady=(0, dp(8)))
+        pause_row = ttk.Frame(advanced)
+        pause_row.grid(row=11, column=0, sticky='ew', pady=(0, dp(8)))
+        self.pause_limit_label = ttk.Label(pause_row, text=t('settings.pause_limit'))
+        self.pause_limit_label.pack(side='left')
+        self.pause_limit_spin = ttk.Spinbox(
+            pause_row, from_=MIN_PAUSE_LIMIT, to=MAX_PAUSE_LIMIT, increment=1, width=4,
+            textvariable=self.pause_limit, font=self.ui_font, justify='center',
+            command=self._commit_pause_limit,
+        )
+        self.pause_limit_spin.pack(side='left', padx=(dp(8), 0))
+        self.pause_limit_spin.bind('<FocusOut>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_spin.bind('<Return>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_spin.bind('<KP_Enter>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_hint = ThemeHint(self.pause_limit_spin, lambda: t('settings.pause_limit_hint'))
+        ThemeHint(self.pause_limit_label, lambda: t('settings.pause_limit_hint'))
         self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
-                                      self.import_settings_button])
+                                      self.import_settings_button, self.pause_limit_spin])
         # Settings save themselves, so the dock holds only Start and Stop.
         action_dock.columnconfigure(0, weight=3, uniform='')
         action_dock.columnconfigure(1, weight=2, uniform='')
@@ -2089,7 +2123,7 @@ class RefreshGui(tk.Tk):
             setattr(self, name, pill)
         ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
         estimate = ttk.LabelFrame(self.settings_details, text=t('budget.estimate'), padding=dp(8))
-        estimate.grid(row=11, column=0, sticky="ew")  # below Import and Plain background, not on top of them
+        estimate.grid(row=12, column=0, sticky="ew")  # below Import, Plain background, Theme and Pause limit
         ttk.Label(estimate, textvariable=self.ev, wraplength=dp(320), justify=tk.LEFT).grid(sticky="w")
         ttk.Label(estimate, text=t('budget.estimate_hint'), style="Muted.TLabel", wraplength=dp(320)).grid(sticky="w", pady=(dp(8), 0))
         self.budget.trace_add("write", lambda *_: self._update_ev())
@@ -2103,6 +2137,7 @@ class RefreshGui(tk.Tk):
         for var in (self.budget, self.gold_cap, self.stop_key, self.buy_covenant, self.buy_mystic, self.buy_friendship,
                     self.tap_sleep, self.random_offset, self.tap_jitter, self.control_mode):
             var.trace_add('write', lambda *_: self._schedule_autosave())
+        self.pause_limit.trace_add('write', self._on_pause_limit_change)
         # Insert one compact mode section; existing session fields retain their
         # order and use the existing scrolling layout on smaller screens.
         for widget in controls.winfo_children():
@@ -2431,6 +2466,9 @@ class RefreshGui(tk.Tk):
             parser = configparser.ConfigParser()
             parser.read(GUI_CONFIG_FILE)
             self.gold_cap.set(clamp_saved_amount(parser.get('GUI', 'gold_cap', raw=True, fallback=''), MAX_GOLD_CAP))
+            pause_seconds = clamp_pause_limit(parser.get('GUI', 'pause_limit', raw=True, fallback=str(POINTER_PAUSE_LIMIT)))
+            self._last_valid_pause_limit = self._saved_pause_limit = pause_seconds
+            self.pause_limit.set(str(pause_seconds))
             self.sound_enabled.set(parser.getboolean("GUI", "sound_enabled", fallback=True))
             self.trace_input.set(parser.getboolean('GUI', 'trace_input', fallback=False))
             self.compact_tracker.set(parser.getboolean('GUI', 'compact_tracker', fallback=True))
@@ -2584,11 +2622,14 @@ class RefreshGui(tk.Tk):
         parser["GUI"]["device"] = self._device_address()
         parser['GUI']['control_mode'] = self.control_mode.get()
         parser['GUI']['tap_jitter'] = str(round(self.tap_jitter.get(), 2))
+        pause_seconds = self._pause_limit_value()
+        parser['GUI']['pause_limit'] = str(pause_seconds)
         geometry = getattr(self, '_window_geometry', '')
         if geometry:
             parser['GUI']['window_geometry'] = geometry
             parser['GUI']['window_maximized'] = str(bool(getattr(self, '_window_maximized', False)))
         _write_gui_preferences(GUI_CONFIG_FILE, parser)
+        self._saved_pause_limit = pause_seconds
 
     def _save_sound_preference(self):
         try:
@@ -2654,6 +2695,45 @@ class RefreshGui(tk.Tk):
             self._write_sound_preference()
         except (OSError, UnicodeError, configparser.Error) as exc:
             self._append_log(f'Plain background preference save failed: {exc}\n')
+
+    def _pause_limit_value(self):
+        try:
+            return validate_pause_limit(self.pause_limit.get())
+        except ValueError:
+            return getattr(self, '_last_valid_pause_limit', POINTER_PAUSE_LIMIT)
+
+    def _save_pause_limit(self, value):
+        if getattr(self, '_autosave_suspended', False) or getattr(self, '_restart_required', False):
+            return
+        if value == getattr(self, '_saved_pause_limit', None):
+            return
+        try:
+            self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self._append_log(f'Pause timeout preference save failed: {exc}\n')
+
+    def _on_pause_limit_change(self, *_):
+        try:
+            value = validate_pause_limit(self.pause_limit.get())
+        except ValueError:
+            return
+        self._last_valid_pause_limit = value
+        self._save_pause_limit(value)
+
+    def _commit_pause_limit(self, *, save=True):
+        try:
+            value = validate_pause_limit(self.pause_limit.get())
+        except ValueError:
+            value = getattr(self, '_last_valid_pause_limit', POINTER_PAUSE_LIMIT)
+            self.pause_limit.set(str(value))
+            return value
+        self._last_valid_pause_limit = value
+        normalized = str(value)
+        if self.pause_limit.get() != normalized:
+            self.pause_limit.set(normalized)
+        if save:
+            self._save_pause_limit(value)
+        return value
 
     def _save_tracker_preference(self):
         try:
@@ -3073,12 +3153,13 @@ class RefreshGui(tk.Tk):
             self._set_connection_warning(str(error),reveal=True)
             return
         self._set_connection_warning('')
-        self._begin_refresh(settings,mouse_target=target)
+        self._begin_refresh(settings, mouse_target=target, verify_output=check.stdout)
 
     def _start_background_refresh(self):
         if self._checking_connection or (self.process and self.process.poll() is None):
             return
         target = self.mouse_windows.get(self.mouse_target.get())
+        verify_output = None
         try:
             settings = self._settings()
             if settings.debug:
@@ -3097,6 +3178,7 @@ class RefreshGui(tk.Tk):
                                        capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
                 if check.returncode or 'background session v1' not in check.stdout:
                     raise ValueError(t('mode.background_engine_required'))
+                verify_output = check.stdout
                 require_background_permissions(target.pid)
         except MouseElevationRequired as error:
             self._set_connection_warning(str(error), reveal=True)
@@ -3106,7 +3188,7 @@ class RefreshGui(tk.Tk):
             self._set_connection_warning(str(error), reveal=True)
             return
         self._set_connection_warning('')
-        self._begin_refresh(settings, mouse_target=target)
+        self._begin_refresh(settings, mouse_target=target, verify_output=verify_output)
 
     def _offer_administrator_restart(self, settings, *, reason=None):
         if not messagebox.askyesno(
@@ -3130,22 +3212,28 @@ class RefreshGui(tk.Tk):
         self._release_instance_guard()
         self._close()
 
-    def _begin_refresh(self, settings, *, mouse_target=None):
+    def _begin_refresh(self, settings, *, mouse_target=None, verify_output=None):
+        verified = verify_output
+
+        def verify_engine():
+            nonlocal verified
+            if verified is None:
+                check = subprocess.run([*engine_command(), '--verify'], stdin=subprocess.DEVNULL, cwd=APP_DIR,
+                                       capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
+                verified = check.stdout if check.returncode == 0 else ''
+            return verified
+
         if DATA_DIR is not None and DATA_DIR != APP_DIR:
             # Older engines write history beside themselves, where this GUI no longer reads it.
             try:
-                check = subprocess.run([*engine_command(), '--verify'], stdin=subprocess.DEVNULL, cwd=APP_DIR, capture_output=True,
-                                       text=True, timeout=15, creationflags=NO_WINDOW)
-                if check.returncode or 'user data folder v1' not in check.stdout:
+                if 'user data folder v1' not in verify_engine():
                     raise ValueError(t('startup.engine_user_data_required', runtime=APP_DIR, data=DATA_DIR))
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 self._set_connection_warning(str(error), reveal=True)
                 return
         if not (settings.buy_covenant and settings.buy_mystic):
             try:
-                check = subprocess.run([*engine_command(), '--verify'], stdin=subprocess.DEVNULL, cwd=APP_DIR, capture_output=True,
-                                       text=True, timeout=15, creationflags=NO_WINDOW)
-                if check.returncode or 'item choice v1' not in check.stdout:
+                if 'item choice v1' not in verify_engine():
                     raise ValueError(t('item.choice_engine_required'))
                 if mouse_target is None and not self._structured_adb:
                     raise ValueError(t('item.choice_protocol_required'))
@@ -3154,21 +3242,29 @@ class RefreshGui(tk.Tk):
                 return
         if settings.buy_friendship or settings.gold_cap is not None:
             try:
-                check = subprocess.run([*engine_command(), '--verify'], stdin=subprocess.DEVNULL, cwd=APP_DIR, capture_output=True,
-                                       text=True, timeout=15, creationflags=NO_WINDOW)
+                features = verify_engine()
                 if settings.gold_cap is not None:
-                    if check.returncode or not re.search(r'\bgold limit v1\b', check.stdout):
+                    if not re.search(r'\bgold limit v1\b', features):
                         raise ValueError(t('budget.gold_limit_engine_required'))
                     if mouse_target is None and not self._structured_adb:
                         raise ValueError(t('budget.gold_limit_protocol_required'))
                 if settings.buy_friendship:
-                    if check.returncode or 'friendship purchases v1' not in check.stdout:
+                    if 'friendship purchases v1' not in features:
                         raise ValueError(t('item.friendship_engine_required'))
                     if mouse_target is None and not self._structured_adb:
                         raise ValueError(t('item.friendship_protocol_required'))
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 self._set_connection_warning(str(error), reveal=True)
                 return
+        pause_limit = self._commit_pause_limit(save=False)
+        supports_pause_limit = False
+        # The default needs no flag, so it never costs an extra --verify; a failed check only
+        # means the engine's own 10 s limit applies, never a blocked start.
+        if mouse_target is not None and (pause_limit != POINTER_PAUSE_LIMIT or verified is not None):
+            try:
+                supports_pause_limit = bool(re.search(r'\bpause limit v1\b', verify_engine()))
+            except (OSError, subprocess.SubprocessError) as error:
+                self._append_log(f'Engine feature check failed ({error}); using the engine default pause limit.\n')
         if settings.debug:
             message = t('setup.calibration_confirm')
             if not messagebox.askyesno(t('setup.calibration_title'), message, parent=self):
@@ -3192,6 +3288,7 @@ class RefreshGui(tk.Tk):
         self._show_report_actions()
         background = self.control_mode.get() == 'Background' and mouse_target is not None
         self._background_run = background
+        self._session_pause_limit = pause_limit if (mouse_target is not None and supports_pause_limit) else POINTER_PAUSE_LIMIT
         self._clear_pointer_alert()
         self._set_compact_hint("")
         self._native_mouse_run = mouse_target is not None and not background
@@ -3239,6 +3336,10 @@ class RefreshGui(tk.Tk):
                         t('session.preparing'))
         self._set_controls(True)
         self._event(f"Starting on {mouse_target.title if mouse_target else settings.device} · budget {settings.budget:,.0f} skystone.")
+        if mouse_target is not None and not supports_pause_limit and pause_limit != POINTER_PAUSE_LIMIT:
+            note_en = t('settings.pause_limit_engine_fixed', 'en')
+            self._event(note_en, t('settings.pause_limit_engine_fixed'))
+            self._append_log(note_en + '\n')
         arguments = engine_command()
         skip_items = (['--skip-covenant'] if not settings.buy_covenant else []) + (['--skip-mystic'] if not settings.buy_mystic else [])
         if background:
@@ -3267,6 +3368,8 @@ class RefreshGui(tk.Tk):
             arguments += ['--tap-jitter',str(settings.tap_jitter)]
         if mouse_target is not None and settings.gold_cap is not None:
             arguments += ['--gold-cap', str(settings.gold_cap)]
+        if mouse_target is not None and supports_pause_limit:
+            arguments += ['--pause-limit', str(pause_limit)]
         try:
             process, self.process_tree = launch_engine(arguments, cwd=APP_DIR, env=engine_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, creationflags=NO_WINDOW)
         except OSError as exc:
@@ -3341,7 +3444,8 @@ class RefreshGui(tk.Tk):
 
     def _start_pointer_alert(self, reason, observed_at=None):
         self._pointer_reason = reason
-        self._pointer_deadline = (time.monotonic() if observed_at is None else observed_at)+POINTER_PAUSE_LIMIT
+        limit = getattr(self, '_session_pause_limit', POINTER_PAUSE_LIMIT)
+        self._pointer_deadline = (time.monotonic() if observed_at is None else observed_at)+limit
         self._tick_pointer_alert()
 
     def _tick_pointer_alert(self):
