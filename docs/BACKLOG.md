@@ -18,7 +18,7 @@ with the version; leave its row below for the original reasoning.
 | F2 remember window size/position | Done (next release) | 0.3.0: main window (`fit_geometry`). Next release: the compact bar keeps its own spot (`compact_position`, clamped to connected monitors, saved only after a real move); the main window now also returns to its own spot after a session (it used to reopen where the bar was) |
 | F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
 | F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
-| F6 plain background | Done (next release), awaiting drag-lag result | Advanced > Plain background, off by default (`Scenery.set_enabled`); the user's drag test decides whether L6 is the fix |
+| F6 plain background | Done (next release); drag test: no difference | Advanced > Plain background, off by default (`Scenery.set_enabled`). User test 2026-11-30 (build 4fb73bf): moving the window lags the same with it on, so the fake transparency is not the cost and L6 will not fix move lag; the lag is Tk/window moving itself |
 | F7 follow Windows theme | Done (next release) | On for new installs; a saved theme choice or the theme button opts out (`e7_system_theme.py`, polled every 5 s) |
 | F14 diagnostics retention | Done (next release) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
 | Import settings button hidden | Fixed (next release) | The budget estimate box covered it (Advanced grid row clash) |
@@ -42,6 +42,17 @@ Approved to build, in this order of size:
 
 **F9** (Test recognition button): approved 2026-11-29, Background only (S).
 On hold: F3, F15 and everything else not listed above.
+
+**First pass tested 2026-11-30** (Desktop build 4fb73bf): F2, F7, F8, F12, F9 (button state and a
+real Background dry run) passed; F14 not testable yet; F6 made no difference to move lag.
+Second pass (Neon builds, Claude reviews, Codex sanity-checks), from that test:
+- **F7 → one theme control:** replace the "Follow the Windows light/dark setting" checkbox with the
+  top-right theme button as a 3-way System / Light / Dark control, System by default.
+- **Import settings dialog is confusing:** since 0.2.8 all copies share one settings folder
+  (`%LOCALAPPDATA%\E7 Secret Shop Refresh`, `e7_user_data.py`), so a newer copy's folder has nothing to import (it showed "No settings or history were
+  found in …(smooth 7ee6e07)" stacked over the first dialog). Make it clear when there is nothing
+  to import, or show the button only when it can help.
+- **F12 pause timeout input:** the box accepts any number of digits; limit what can be typed.
 
 User feedback on lag after 0.3.0: the smearing and artifacts are gone, but moving the window,
 slow or fast, still lags noticeably. A pure move already skips `Scenery.render`, so L4/L5
