@@ -18,11 +18,27 @@ with the version; leave its row below for the original reasoning.
 | F2 remember window size/position | Done, 0.3.0 | Main window only (`fit_geometry`); the compact bar's own position is **not** done yet |
 | F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
 | F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
-| F3 keep PC awake | **Next quick win** | Left out of 0.3.0; still S |
-| L6, L7, F6–F42 | Open | Untouched; order below is still the suggested order |
+| F3 keep PC awake | On hold (user, 2026-11-29) | |
+| L6, L7, F6–F42 | Open | See the user's picks below |
 
-Suggested next release: F3, F2's compact-bar position, then the S items F6–F15
-(F6 also gives a lag opt-out). L4/L5 only if the user still feels resize lag.
+### Next release: the user's picks (2026-11-29)
+
+Approved to build, in this order of size:
+- **F2 rest:** remember the compact bar's own position (clamped to connected monitors).
+- **F6:** solid background / reduced visuals setting, **off by default**. It also serves as
+  the drag-lag experiment: if moving the window is smooth with it on, the fake transparency
+  is the cost and L6 is the real fix; if not, the lag is Tk itself.
+- **F7:** follow the Windows light/dark theme.
+- **F8:** History table polish.
+- **F12:** configurable pause timeout.
+- **F14:** log and failure-picture retention.
+
+Undecided: **F9** (Test recognition button) was explained to the user; ask before building.
+On hold: F3, F15 and everything else not listed above.
+
+User feedback on lag after 0.3.0: the smearing and artifacts are gone, but moving the window,
+slow or fast, still lags noticeably. A pure move already skips `Scenery.render`, so L4/L5
+(resize cost) will not fix it; see F6 above.
 
 Sources:
 - An independent repo survey by Neon, with file:line evidence for every item:
