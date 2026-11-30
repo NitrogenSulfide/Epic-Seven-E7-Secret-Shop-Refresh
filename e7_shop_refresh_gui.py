@@ -1716,10 +1716,10 @@ class RefreshGui(tk.Tk):
         # Test recognition shares the tidy row when it fits, else gets its own row under Open Logs.
         inline_test = width-self._dp(28) >= self.tidy_check.winfo_reqwidth() + \
             self.test_recognition_button.winfo_reqwidth() + self._dp(20)
-        self.tidy_check.grid(columnspan=1 if inline_test else 3)
-        self.test_recognition_button.grid(row=2 if inline_test else 3, column=1 if inline_test else 0,
-                                          columnspan=2 if inline_test else 1, sticky='e' if inline_test else 'w',
-                                          padx=0, pady=(self._dp(6), 0))
+        self.test_recognition_button.grid(row=0 if inline_test else 1, column=1 if inline_test else 0,
+                                          sticky='e' if inline_test else 'w',
+                                          padx=(self._dp(8) if inline_test else 0, 0),
+                                          pady=(0 if inline_test else self._dp(6), 0))
         self.history_label.configure(wraplength=max(self._dp(250), width-self._dp(12)))
         # Keep Mystic and Friendship adjacent even when the cards wrap.
         minimum_card = max(self.heading_font.measure(t('session.skystone_spent_estimated')) + self._dp(38), self.value_font.measure("12h 59m 59s")) + self._dp(32)
@@ -2321,20 +2321,26 @@ class RefreshGui(tk.Tk):
         self.trace_check.grid(row=0, column=0, columnspan=2, sticky='w')
         self.settings_widgets.append(self.trace_check)
         ThemeHint(self.trace_check, lambda: t('diagnostics.log_clicks_hint'))
-        self.tidy_check = ttk.Checkbutton(diagnostics_actions, text=t('diagnostics.tidy_old',
+        # Tidy checkbox and Test recognition get their own row frame, so their widths never
+        # widen the columns the Log/Open/Copy row shares.
+        tidy_row = ttk.Frame(diagnostics_actions)
+        tidy_row.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(dp(6), 0))
+        tidy_row.columnconfigure(0, weight=1)
+        self.tidy_check = ttk.Checkbutton(tidy_row, text=t('diagnostics.tidy_old',
                                           days=retention.KEEP_DAYS, count=retention.KEEP_NEWEST),
                                           variable=self.tidy_diagnostics, command=self._save_tidy_preference,
                                           style='Large.TCheckbutton')
-        self.tidy_check.grid(row=2, column=0, columnspan=3, sticky='w', pady=(dp(6), 0))
+        self.tidy_check.grid(row=0, column=0, sticky='w')
         ThemeHint(self.tidy_check, lambda: t('diagnostics.tidy_old_hint', days=retention.KEEP_DAYS,
                                              count=retention.KEEP_NEWEST))
         self.open_logs_button = ttk.Button(diagnostics_actions, text=t('diagnostics.open_logs'), command=self._open_logs_folder)
         self.open_logs_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
         ThemeHint(self.open_logs_button, lambda: t('diagnostics.open_logs_hint'))
         # F9: a no-spend dry run; Background only, since only its engine path blocks every spending click.
-        self.test_recognition_button = ttk.Button(diagnostics_actions, text=t('diagnostics.test_recognition'),
+        self.test_recognition_button = ttk.Button(tidy_row, text=t('diagnostics.test_recognition'),
                                                   command=self._test_recognition)
-        self.test_recognition_button.grid(row=3, column=0, sticky='w', pady=(dp(6), 0))  # placed by _layout_dashboard
+        self.test_recognition_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))  # placed by _layout_dashboard
+        self._update_test_recognition_state()  # ADB startup never runs _change_control_mode
         ThemeHint(self.test_recognition_button,
                   lambda: t('diagnostics.test_recognition_hint') if self.control_mode.get() == 'Background'
                   else t('diagnostics.test_recognition_background_only'))

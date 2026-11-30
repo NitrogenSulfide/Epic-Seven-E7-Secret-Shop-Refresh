@@ -78,6 +78,7 @@ class TestRecognitionGuiTests(unittest.TestCase):
 
     def test_button_is_background_only_and_off_while_running(self):
         button = self.app.test_recognition_button
+        self.assertTrue(button.instate(['disabled']))  # ADB startup, before any mode change
         self._mode('ADB')
         self.assertTrue(button.instate(['disabled']))
         self._mode('Mouse')
