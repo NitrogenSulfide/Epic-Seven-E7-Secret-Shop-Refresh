@@ -30,6 +30,11 @@ separate from the native OldUnreal UT2004 workspace.
   retarget desktop shortcuts, change the installed engine, push, or publish as
   part of ordinary source preparation.
 
+# Backlog
+
+Planned work and its status live in docs/BACKLOG.md. Read its Status table before
+proposing features, and update it when an item ships.
+
 # Model and review
 
 Respect the user's selected model and reasoning effort. Machine-specific Codex

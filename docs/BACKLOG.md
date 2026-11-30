@@ -2,6 +2,28 @@
 
 Surveyed 2026-11-29 at v0.2.11 (`afe66d3`). Backlog only: nothing here is scheduled.
 
+## Status (keep this up to date)
+
+Last updated 2026-11-29, after **v0.3.0** (`024d402`). When an item ships, move it here
+with the version; leave its row below for the original reasoning.
+
+| Item | State | Where |
+|---|---|---|
+| L1 measure render cost | Done | Measured in 0.3 work: a resize step took 0.85–1.8 s with 5–6 renders; now one render of about 0.2 s after the size settles. Tk's own baseline is about 0.2 s per step |
+| L2 skip idle-rescan restyle | Done, 0.3.0 | `_home_ui_state` check skips the restyle when nothing changed |
+| L3 render once after resize settles | Done, 0.3.0 | `Scenery` trailing debounce: 90 ms settle, 400 ms max wait (`e7_appearance.py`) |
+| L4 corner sprites | Partly, 0.3.0 | Antialiased corner quadrants are cached; slices are still keyed by window size |
+| L5 fixed-size backdrop | Partly, 0.3.0 | Backdrop pinned at screen size, grows in quarter-screen steps, never shrinks; slices are still re-cropped per size |
+| F1 Needs-attention alert | Done, 0.3.0 | `attention.wav` + taskbar flash without focus (`e7_window_state.py`) |
+| F2 remember window size/position | Done, 0.3.0 | Main window only (`fit_geometry`); the compact bar's own position is **not** done yet |
+| F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
+| F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
+| F3 keep PC awake | **Next quick win** | Left out of 0.3.0; still S |
+| L6, L7, F6–F42 | Open | Untouched; order below is still the suggested order |
+
+Suggested next release: F3, F2's compact-bar position, then the S items F6–F15
+(F6 also gives a lag opt-out). L4/L5 only if the user still feels resize lag.
+
 Sources:
 - An independent repo survey by Neon, with file:line evidence for every item:
   [neon-feature-survey.md](neon-feature-survey.md).
