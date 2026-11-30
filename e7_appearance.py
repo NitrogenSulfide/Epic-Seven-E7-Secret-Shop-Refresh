@@ -1,4 +1,5 @@
 """Static, locally composited scenery for Tk; no window or desktop transparency."""
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -166,6 +167,12 @@ def profile_avatar(master, assets, size):
         return None
 
 
+# Scenery renders once a resize has paused this long, and at least this often
+# during one long continuous resize.
+SCENERY_SETTLE_MS = 90
+SCENERY_MAX_WAIT_MS = 400
+
+
 class Scenery:
     """Align tinted image crops across otherwise opaque ttk frames and labels.
 
@@ -182,6 +189,10 @@ class Scenery:
         self.renders = 0
         self.render_calls = 0
         self.checkbox_theme = None
+        self.pending_since = 0.0
+        self._corner_cache = {}
+        self.layer_image = None
+        self.backdrop_key = None
         self.layer = tk.Label(root,borderwidth=0,highlightthickness=0)
         self.layer.place(x=0,y=0,relwidth=1,relheight=1)
         self.layer.lower()
@@ -217,7 +228,8 @@ class Scenery:
                 # Tiny 1px image elements tile millions of times on a HiDPI
                 # window before the first composition. Use a cheap large
                 # placeholder; its zero layout minimum still claims no space.
-                photo = tk.PhotoImage(master=root,width=128,height=128)
+                # Pillow writes each new crop straight into this Tk photo (see _fill).
+                photo = ImageTk.PhotoImage('RGB',(128,128),master=root)
                 style.element_create(element,'image',photo,sticky='nswe',width=0,height=0)
                 children = [('Label.padding',{'sticky':'nswe','children':[('Label.label',{'sticky':'nswe'})]})] if widget.winfo_class() == 'TLabel' else []
                 if widget.winfo_class() == 'TCheckbutton':
@@ -245,17 +257,55 @@ class Scenery:
             ancestor = ancestor.master
         return False
 
+    def _corners(self, radius, line):
+        """Antialiased fill and outline masks for one 2r x 2r rounded square, cached.
+
+        Cards are a plain rectangle plus four corner quadrants, so only the
+        corners need supersampling; resizing a card never redraws them.
+        """
+        key = (radius, line)
+        cached = self._corner_cache.get(key)
+        if cached is None:
+            scale, size = 3, 2*radius
+            masks = []
+            for outline in (False, True):
+                big = Image.new('L', (size*scale, size*scale), 0)
+                box = (0, 0, size*scale-1, size*scale-1)
+                if outline:
+                    ImageDraw.Draw(big).rounded_rectangle(box, radius=radius*scale, outline=255, width=line*scale)
+                else:
+                    ImageDraw.Draw(big).rounded_rectangle(box, radius=radius*scale, fill=255)
+                masks.append(big.resize((size, size), Image.Resampling.LANCZOS))
+            cached = self._corner_cache[key] = tuple(masks)
+        return cached
+
     def _rounded(self, base, w, h, fill, border, radius):
-        """Paint a rounded rectangle over base, smoothed by supersampling."""
-        scale, line = 3, max(1, self.root._dp(1))
-        mask = Image.new('L', (w*scale, h*scale), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w*scale-1, h*scale-1), radius=radius*scale, fill=255)
-        edge = Image.new('L', (w*scale, h*scale), 0)
-        ImageDraw.Draw(edge).rounded_rectangle((0, 0, w*scale-1, h*scale-1), radius=radius*scale,
-                                               outline=255, width=line*scale)
-        base.paste(Image.new('RGB', (w, h), fill), (0, 0), mask.resize((w, h), Image.Resampling.LANCZOS))
-        base.paste(Image.new('RGB', (w, h), border), (0, 0), edge.resize((w, h), Image.Resampling.LANCZOS))
+        """Paint a rounded rectangle over base (smooth corners from the corner cache)."""
+        line = max(1, self.root._dp(1))
+        radius = min(radius, w//2, h//2)
+        if radius < 1:
+            base.paste(fill, (0, 0, w, h))
+            return base
+        fill_corners, edge_corners = self._corners(radius, line)
+        mask = Image.new('L', (w, h), 255)
+        edge = Image.new('L', (w, h), 0)
+        edge.paste(255, (0, 0, w, line))
+        edge.paste(255, (0, h-line, w, h))
+        edge.paste(255, (0, 0, line, h))
+        edge.paste(255, (w-line, 0, w, h))
+        r = radius
+        for (sx, sy), (dx, dy) in (((0, 0), (0, 0)), ((r, 0), (w-r, 0)), ((0, r), (0, h-r)), ((r, r), (w-r, h-r))):
+            quadrant = (sx, sy, sx+r, sy+r)
+            mask.paste(fill_corners.crop(quadrant), (dx, dy))
+            edge.paste(edge_corners.crop(quadrant), (dx, dy))
+        base.paste(Image.new('RGB', (w, h), fill), (0, 0), mask)
+        base.paste(Image.new('RGB', (w, h), border), (0, 0), edge)
         return base
+
+    def _fill(self, photo, image):
+        """Resize a Pillow-made Tk photo and write image into it, without a temporary copy."""
+        photo.tk.call(str(photo), 'configure', '-width', image.width, '-height', image.height)
+        photo.paste(image)
 
     def schedule(self, event=None):
         if Image is None or not getattr(self,'sources',{}):
@@ -267,9 +317,17 @@ class Scenery:
         if event is not None and event.widget is self.root and self.cache_key == (
                 self.root.winfo_width(), self.root.winfo_height(), self.root.dark_mode.get()):
             return
-        if self.job is None:
-            # Throttle instead of indefinitely postponing repaint during resizing.
-            self.job = self.root.after(35 if event is not None else 0, self.render)
+        # Wait until the size settles: one render after the last change instead
+        # of a render every few frames while the edge is still being dragged.
+        # A long continuous drag still refreshes every SCENERY_MAX_WAIT_MS.
+        now = time.monotonic()
+        if self.job is not None:
+            if event is None or now - self.pending_since >= SCENERY_MAX_WAIT_MS/1000:
+                return  # the pending render runs soon enough
+            self.root.after_cancel(self.job)
+        else:
+            self.pending_since = now
+        self.job = self.root.after(SCENERY_SETTLE_MS if event is not None else 0, self.render)
 
     def render(self):
         if self.job is not None:
@@ -283,12 +341,24 @@ class Scenery:
         if width < 20 or height < 20:
             return
         key = (width,height,dark)
-        if key != self.cache_key:
+        # The artwork is fitted once to the screen (or a larger window) and
+        # pinned to the window's top-left corner. Resizing then only reveals
+        # more or less of it, so widgets that did not move keep their crops
+        # and the full-window layer is never rewritten while dragging an edge.
+        backdrop_key = (max(width, self.root.winfo_screenwidth()), max(height, self.root.winfo_screenheight()), dark)
+        if backdrop_key != self.backdrop_key:
+            if self.backdrop_key is not None and backdrop_key[2] == self.backdrop_key[2]:
+                # Grow in screen-sized steps, not per pixel, past the screen size.
+                backdrop_key = (max(backdrop_key[0], self.backdrop_key[0]), max(backdrop_key[1], self.backdrop_key[1]), dark)
             # Tint is already composed; soft background artwork needs no sharp
-            # Lanczos resampling on every intermediate window size.
-            self.backdrop = ImageOps.fit(self.sources[dark],(width,height),Image.Resampling.BILINEAR)
-            self.layer_image = ImageTk.PhotoImage(self.backdrop,master=self.root)
-            self.layer.configure(image=self.layer_image)
+            # Lanczos resampling.
+            self.backdrop = ImageOps.fit(self.sources[dark], backdrop_key[:2], Image.Resampling.BILINEAR)
+            if self.layer_image is None:
+                self.layer_image = ImageTk.PhotoImage('RGB', backdrop_key[:2], master=self.root)
+                self.layer.configure(image=self.layer_image, anchor='nw')
+            self._fill(self.layer_image, self.backdrop)
+            self.backdrop_key = backdrop_key
+        if key != self.cache_key:
             self.cache_key = key
             self.renders += 1
         style = ttk.Style(self.root)
@@ -307,7 +377,7 @@ class Scenery:
                 continue
             x,y = widget.winfo_rootx()-rx,widget.winfo_rooty()-ry
             w,h = widget.winfo_width(),widget.winfo_height()
-            rectangle = (x,y,w,h,key)
+            rectangle = (x,y,w,h,self.backdrop_key)
             if rectangle == previous or w < 1 or h < 1:
                 continue
             crop = self.backdrop.crop((x,y,x+w,y+h))
@@ -327,9 +397,7 @@ class Scenery:
                 if widget in cards:
                     draw = ImageDraw.Draw(crop)
                     draw.rounded_rectangle((0,0,w-1,h-1),radius=self.root._dp(8),outline='#475569' if dark else '#cbd5e1')
-            temporary = ImageTk.PhotoImage(crop,master=self.root)
-            photo.configure(width=w,height=h)
-            photo.tk.call(str(photo),'copy',str(temporary))
+            self._fill(photo, crop)
             # ttk image elements don't repaint when their source pixels change.
             # Reapply the existing style after filling the crop, without
             # changing its geometry or the widget's options.

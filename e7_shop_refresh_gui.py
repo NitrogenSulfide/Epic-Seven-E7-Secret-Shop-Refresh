@@ -582,6 +582,7 @@ class RefreshGui(tk.Tk):
         self.connection_warning = ''
         # The control mode a scan suggests switching to; the banner offers it.
         self.mode_suggestion = None
+        self._home_ui_state = None  # last banner state drawn by _update_home_ui_hint
         self.control_mode = tk.StringVar(value=DEFAULT_CONTROL_MODE)
         self.mouse_target = tk.StringVar(value='')
         self.mouse_windows = {}
@@ -1306,7 +1307,14 @@ class RefreshGui(tk.Tk):
         suggestion = self.mode_suggestion
         if suggestion == 'Background' and not self.connection_warning:
             reminder = t('mode.background_detected')
-        self.home_ui_hint.set(self.connection_warning or reminder)
+        hint = self.connection_warning or reminder
+        # The idle rescan calls this every few seconds; restyling ttk and
+        # relaying out the dashboard when nothing changed causes visible hitches.
+        state = (hint, suggestion, waiting, bool(self.connection_warning), self.dark_mode.get())
+        if state == self._home_ui_state:
+            return
+        self._home_ui_state = state
+        self.home_ui_hint.set(hint)
         if suggestion:
             self.home_ui_action.configure(text=t('mode.switch_to', mode=mode_title(suggestion)))
             self.home_ui_action.grid()
@@ -1342,7 +1350,8 @@ class RefreshGui(tk.Tk):
             self.home_ui_hint_dismissed = False
             self.home_ui_banner.grid()
         self._update_home_ui_hint()
-        self._schedule_layout()
+        if changed or reveal:
+            self._schedule_layout()
 
     def _dismiss_home_ui_hint(self):
         if self.control_mode.get() == 'ADB' and not self.connection_warning and not self.adb_hint_dismissed.get() and self.status.get() != 'Waiting for game':
