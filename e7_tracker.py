@@ -47,7 +47,8 @@ class CompactTracker:
         self._saved = None
         # The bar's own '+X+Y' once the user has moved it; None means it opens
         # where the main window is. on_position(text) persists a new one.
-        self.position = position if window_state.parse_position(position) else None
+        parsed = window_state.parse_position(position)
+        self.position = f'+{parsed[0]}+{parsed[1]}' if parsed else None
         self.on_position = on_position
         self._placed = None
         dp = root._dp
@@ -121,11 +122,10 @@ class CompactTracker:
         # An empty geometry lets the bar follow its content, so growing counts
         # never push the Stop button out of view.
         root.geometry('')
-        target = self.position or self._saved['position']
-        if target:
-            root.geometry(target)
         root.attributes('-topmost', True)
-        self._placed = self._place(target)
+        # The window is still at the main window's spot; _place moves it only
+        # to a checked spot, so it never shows somewhere off screen first.
+        self._placed = self._place(self.position or self._saved['position'])
 
     def _place(self, target):
         """Keep the bar whole on a connected monitor; return where it ended up."""
@@ -139,6 +139,13 @@ class CompactTracker:
             if placed is None and target != self._saved['position'] and self._saved['position']:
                 # The saved bar spot is on a monitor that is gone: use the main window's spot.
                 placed = window_state.place_on_monitor(self._saved['position'], size, fallback_work_area=fallback)
+            if placed is None and fallback is not None and self._saved['position']:
+                # Neither spot shows the small bar (the main window hangs off an edge):
+                # pull it onto the main work area so Stop stays reachable.
+                x, y = window_state.parse_position(self._saved['position']) or (fallback[0], fallback[1])
+                fitted = window_state.parse_geometry(window_state.fit_geometry(
+                    window_state.format_geometry(size[0], size[1], x, y), fallback_work_area=fallback, os_name='posix'))
+                placed = f'+{fitted[2]}+{fitted[3]}' if fitted else None
             if placed is not None:
                 self._move_to(placed)
             return self._current_position()
@@ -180,10 +187,12 @@ class CompactTracker:
             size = (self.root.winfo_width(), self.root.winfo_height())
             work = self.root._screen_work_area() if hasattr(self.root, '_screen_work_area') else None
             fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
-            if window_state.place_on_monitor(current, size, fallback_work_area=fallback) is None:
+            clamped = window_state.place_on_monitor(current, size, fallback_work_area=fallback)
+            if clamped is None:
                 return  # dragged off every monitor: keep the last good spot
         except (tk.TclError, TypeError, ValueError, IndexError):
             return
+        current = clamped  # a bar left hanging over an edge comes back whole next time
         self.position = current
         if self.on_position is not None:
             try:
