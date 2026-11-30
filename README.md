@@ -132,8 +132,14 @@ See the [setup guide](release/SETUP.md) if the device isn't detected. BlueStacks
 
 **E7Source-0.3.0.zip** on the release page has the full source and rebuild steps. See [build instructions](release/BUILDING.md) and [engine notes](ENGINE.md).
 
-- **Original engine:** Solunium — GNU GPL-3.0.
-- **GUI & enhancements:** NitrogenSulfide (Blue Natto).
+<p>
+  <a href="https://github.com/NitrogenSulfide" title="NitrogenSulfide (Blue Natto) — GUI &amp; enhancements"><img src="https://avatars.githubusercontent.com/u/213350725?s=96&amp;v=4" width="48" height="48" alt="NitrogenSulfide"></a>
+  <a href="https://github.com/Solunium" title="Solunium — Original engine"><img src="https://avatars.githubusercontent.com/u/142377983?s=96&amp;v=4" width="48" height="48" alt="Solunium"></a>
+  <a href="https://github.com/Fish7w7" title="Gabriel (@Fish7w7) — Gold spending limit, PT-BR localization, updater idea"><img src="https://avatars.githubusercontent.com/u/58750235?s=96&amp;v=4" width="48" height="48" alt="Fish7w7"></a>
+</p>
+
+- **Original engine:** [Solunium](https://github.com/Solunium) — GNU GPL-3.0.
+- **GUI & enhancements:** [NitrogenSulfide](https://github.com/NitrogenSulfide) (Blue Natto).
 - **Contributors:** Gold spending limit, Brazilian Portuguese (PT-BR) localization, and the updater idea by Gabriel ([@Fish7w7](https://github.com/Fish7w7)).
 - **Licences:** Software is GPL-3.0; see [LICENSE](LICENSE), [CREDITS.txt](CREDITS.txt), and [upstream notices](UPSTREAM.md). Third-party artwork and audio keep their own rights. This is an independent community tool, not endorsed by Smilegate.
 
