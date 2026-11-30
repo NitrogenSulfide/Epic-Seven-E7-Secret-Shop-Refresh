@@ -2577,7 +2577,7 @@ class RefreshGui(tk.Tk):
     def _poll_system_theme(self):
         if self._system_theme_job is not None:
             try:  # a direct call must not start a second loop
-                self.tk.call('after', 'cancel', self._system_theme_job)
+                self.after_cancel(self._system_theme_job)
             except tk.TclError:
                 pass
         self._system_theme_job = None

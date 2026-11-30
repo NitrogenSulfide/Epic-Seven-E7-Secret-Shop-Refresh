@@ -58,13 +58,29 @@ class TidyDiagnosticsTests(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in logs[:20]))  # the 20 newest, though all are 100+ days old
         self.assertFalse(any(p.exists() for p in logs[20:]))
 
-    def test_count_cap_removes_recent_items_beyond_max(self):
+    def test_recent_items_stay_however_many(self):
         folder = self.root / 'input-session-logs'
-        logs = [_log(folder, i / 100) for i in range(12)]
-        removed, _errors = self.tidy(keep_newest=3, max_items=10)
-        self.assertEqual(removed, 2)
-        self.assertTrue(all(p.exists() for p in logs[:10]))
-        self.assertFalse(any(p.exists() for p in logs[10:]))
+        logs = [_log(folder, i / 1000) for i in range(250)]
+        self.assertEqual(self.tidy(), (0, []))
+        self.assertTrue(all(p.exists() for p in logs))
+
+    def test_folder_swapped_after_collection_is_skipped(self):
+        folder = self.root / 'mouse-session-logs'
+        old = _log(folder, 90)
+        real = retention._log_items
+        def swap(path):
+            items = real(path)
+            # Simulate the folder changing identity between collection and deletion.
+            original = retention._same_plain
+            retention._same_plain = lambda *_args: False
+            self.addCleanup(setattr, retention, '_same_plain', original)
+            return items
+        retention._log_items = swap
+        self.addCleanup(setattr, retention, '_log_items', real)
+        removed, errors = self.tidy(keep_newest=0)
+        self.assertEqual(removed, 0)
+        self.assertTrue(old.exists())
+        self.assertTrue(any('changed during cleanup' in error for error in errors))
 
     def test_unknown_names_links_and_other_folders_are_left_alone(self):
         folder = self.root / 'mouse-session-logs'
