@@ -1345,7 +1345,8 @@ class GuiTests(unittest.TestCase):
         if e7_appearance.Image is not None:
             self.assertIsNotNone(dialog.avatar_image)
             self.assertEqual(dialog.avatar_image.width(),self.app._dp(72))
-        self.app.theme_buttons['dark'].invoke()
+        self.app.theme_button.invoke()  # system -> light
+        self.app.theme_button.invoke()  # light -> dark
         self.assertEqual(dialog.readers[0].cget('foreground'),'#e2e8f0')
         dialog.close()
         self.assertTrue(self.app.stop_key_entry.instate(['disabled']))
@@ -1377,7 +1378,8 @@ class GuiTests(unittest.TestCase):
         self.assertNotIn('ADB enabled', self.app.home_ui_hint.get())
         self.assertIn('revealed automatically', self.app.home_ui_hint.get())
         self.assertEqual(self.app.home_ui_banner.winfo_manager(),'')
-        self.app.theme_buttons['dark'].invoke()
+        self.app.theme_button.invoke()  # system -> light
+        self.app.theme_button.invoke()  # light -> dark
         self.app.run_settings = self.app._settings()
         self.app._handle_line('Navigation: Waiting for visible game controls. Click the game to reveal its UI.')
         self.app._layout_dashboard()
@@ -1461,7 +1463,8 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.app.spent.get(), '—')
 
     def test_dark_mode_persists_without_disabling_during_session(self):
-        self.app.theme_buttons['dark'].invoke()
+        self.app.theme_button.invoke()  # system -> light
+        self.app.theme_button.invoke()  # light -> dark
         self.assertEqual(self.app.theme_mode.get(), 'dark')
         self.assertTrue(self.app.dark_mode.get())
         self.assertEqual(self.app.settings_canvas.cget('background'), '#111827')
@@ -1469,14 +1472,14 @@ class GuiTests(unittest.TestCase):
         self.assertIn('theme = dark', saved)
         self.assertIn('dark_mode = True', saved)
         self.app._set_controls(True)
-        for button in self.app.theme_buttons.values():
-            self.assertFalse(button.instate(['disabled']))
-        self.app.theme_buttons['light'].invoke()
+        self.assertFalse(self.app.theme_button.instate(['disabled']))
+        self.app.theme_button.invoke()  # dark -> system
+        self.app.theme_button.invoke()  # system -> light
         self.assertEqual(self.app.theme_mode.get(), 'light')
         self.assertFalse(self.app.dark_mode.get())
         self.assertTrue(self.app.stop_key_entry.instate(['readonly', 'disabled']))
         self.app._set_controls(False)
-        self.app.theme_buttons['dark'].invoke()
+        self.app.theme_button.invoke()  # light -> dark
         self.app.theme_mode.set('light')
         self.app.dark_mode.set(False)
         self.app._load_config()

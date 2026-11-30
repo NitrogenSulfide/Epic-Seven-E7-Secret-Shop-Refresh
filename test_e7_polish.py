@@ -625,13 +625,14 @@ class FollowSystemThemeTests(unittest.TestCase):
                 self.assertEqual(parser.get('GUI', 'theme'), 'system')
                 self.assertFalse(parser.getboolean('GUI', 'dark_mode'))
                 # Choosing Dark fixes the theme and ignores Windows.
-                app.theme_buttons['dark'].invoke()
+                app.theme_button.invoke()  # system -> light
+                app.theme_button.invoke()  # light -> dark
                 self.assertEqual(app.theme_mode.get(), 'dark')
                 self.assertTrue(app.dark_mode.get())
                 app._poll_system_theme()
                 self.assertTrue(app.dark_mode.get())  # Windows is light, the choice stays dark
                 # Choosing System again matches Windows at once.
-                app.theme_buttons['system'].invoke()
+                app.theme_button.invoke()  # dark -> system
                 self.assertEqual(app.theme_mode.get(), 'system')
                 self.assertFalse(app.dark_mode.get())
             finally:
