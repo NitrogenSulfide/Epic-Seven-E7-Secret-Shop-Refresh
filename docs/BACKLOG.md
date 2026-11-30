@@ -19,11 +19,11 @@ with the version; leave its row below for the original reasoning.
 | F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
 | F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
 | F6 plain background | Done (next release); drag test: no difference | Advanced > Plain background, off by default (`Scenery.set_enabled`). User test 2026-11-30 (build 4fb73bf): moving the window lags the same with it on, so the fake transparency is not the cost and L6 will not fix move lag; the lag is Tk/window moving itself |
-| F7 follow Windows theme | Done (next release) | On for new installs; a saved theme choice or the theme button opts out (`e7_system_theme.py`, polled every 5 s) |
+| F7 follow Windows theme | Done (next release) | Header System / Light / Dark switch, System by default (`[GUI] theme`; old `dark_mode`/`follow_system_theme` migrated and still written; Windows polled every 5 s) |
 | F14 diagnostics retention | Done (next release) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
 | Import settings button hidden | Fixed (next release) | The budget estimate box covered it (Advanced grid row clash) |
 | F8 History polish | Done (next release) | Local-time Started column, sortable headings (▲/▼), 500 rows shown (was 25), Delete selected rows (archived first, CSV kept in UTC) |
-| F12 pause timeout | Done (next release) | Advanced > Pause timeout, 5–120 s (default 10); passed as `--pause-limit` only to engines that report `pause limit v1` |
+| F12 pause timeout | Done (next release) | Advanced > Pause timeout, 5–99 s (default 10; only 2 digits can be typed); passed as `--pause-limit` only to engines that report `pause limit v1` |
 | F9 Test recognition | Done (next release) | Diagnostics > Test recognition: a Background `--dry-run` session (navigates and recognizes, never Buys or Refreshes, not recorded in History); "Dry run complete" shows as Finished. Disabled in Mouse/ADB with a tooltip |
 | F3 keep PC awake | On hold (user, 2026-11-29) | |
 | L6, L7, F10–F42 (except those above) | Open | See the user's picks below |
@@ -53,6 +53,10 @@ Second pass (Neon builds, Claude reviews, Codex sanity-checks), from that test:
   found in …(smooth 7ee6e07)" stacked over the first dialog). Make it clear when there is nothing
   to import, or show the button only when it can help.
 - **F12 pause timeout input:** the box accepts any number of digits; limit what can be typed.
+
+Second pass done 2026-11-30 (merged f530578; Neon build, Claude + Codex review): 3-way theme
+switch; import dialog explains the shared folder up front and shows problems inline (no stacked
+messageboxes; 0.2.8+ copies detected); pause box digits only, max 99. User test pending.
 
 User feedback on lag after 0.3.0: the smearing and artifacts are gone, but moving the window,
 slow or fast, still lags noticeably. A pure move already skips `Scenery.render`, so L4/L5
