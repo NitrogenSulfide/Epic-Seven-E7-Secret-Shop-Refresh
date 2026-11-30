@@ -1111,7 +1111,8 @@ class GuiWiringTests(unittest.TestCase):
         fake.write_text(f'print({verify_output!r})\n', encoding='utf-8')
         warnings = []
         window = type('FakeWindow', (), {'_set_connection_warning': lambda _, text, reveal=False: warnings.append(text),
-                                         'save_settings': lambda _, settings: None, '_structured_adb': True})()
+                                         'save_settings': lambda _, settings: None, '_structured_adb': True,
+                                         '_commit_pause_limit': lambda _, save=True: gui.POINTER_PAUSE_LIMIT})()
         settings = gui.validate_settings('fixture', 3, .3, 'esc', False, False, gold_cap=gold_cap)
         with patch.object(gui, 'engine_command', lambda: [sys.executable, str(fake)]), \
                 patch.multiple(gui, DATA_DIR=self.data, APP_DIR=self.engine):
