@@ -88,7 +88,8 @@ def main(argv=None):
     parser.add_argument('--split-over', type=float, default=60.0,
                         help='run modules slower than this (seconds, last run) one test at a time in parallel')
     args = parser.parse_args(argv)
-    modules = [Path(name).stem for name in args.modules] or all_modules()
+    names = [name.strip() for name in args.modules if name.strip()]  # $(pick_tests) on Windows ends lines in \r
+    modules = [name if name.startswith('tools.') else Path(name).stem for name in names] or all_modules()
     if not modules:
         print('No test modules to run.')
         return 0
