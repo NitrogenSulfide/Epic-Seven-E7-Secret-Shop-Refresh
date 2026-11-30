@@ -1,7 +1,9 @@
 """Static, locally composited scenery for Tk; no window or desktop transparency."""
+import math
 import time
 import tkinter as tk
 from tkinter import ttk
+import weakref
 
 try:
     from PIL import Image, ImageDraw, ImageOps, ImageTk
@@ -109,6 +111,140 @@ def coffee_icon(master, size):
     draw.rounded_rectangle((s*.13, s*.27, s*.70, s*.79), radius=s*.12, fill=blue)
     draw.line((s*.10, s*.90, s*.82, s*.90), fill=blue, width=max(2, s//14))
     return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=master)
+
+
+THEME_MORPH_FRAMES = 8
+THEME_MORPH_INTERVAL_MS = 25
+_THEME_MODES = ('system', 'light', 'dark')
+_THEME_PIL_CACHE = {}
+_THEME_MORPH_PIL_CACHE = {}
+_THEME_PHOTO_CACHE = weakref.WeakKeyDictionary()
+
+
+def _theme_icon_color(dark):
+    return '#fbbf24' if dark else '#334155'
+
+
+def _tint_mask(mask, size, color):
+    alpha = mask.resize((size, size), Image.Resampling.LANCZOS)
+    tinted = Image.new('RGBA', (size, size), color)
+    tinted.putalpha(alpha)
+    return tinted
+
+
+def _draw_sun_moon_pil(size, dark, progress):
+    """Render one frame along sun (progress=0.0) -> crescent moon (progress=1.0)."""
+    size = max(1, int(size))
+    p = max(0.0, min(1.0, float(progress)))
+    s = size * 3
+    mask = Image.new('L', (s, s), 0)
+    draw = ImageDraw.Draw(mask)
+    cx = cy = s * 0.5
+    ray_p = max(0.0, 1.0 - p / 0.65)
+    if ray_p > 0.0:
+        r_in = s * 0.30
+        r_out = r_in + s * 0.14 * ray_p
+        ray_w = max(2, round(s * 0.065 * (0.4 + 0.6 * ray_p)))
+        cap = ray_w / 2.0
+        for index in range(8):
+            angle = index * math.pi / 4.0
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            x0, y0 = cx + r_in * cos_a, cy + r_in * sin_a
+            x1, y1 = cx + r_out * cos_a, cy + r_out * sin_a
+            draw.line((x0, y0, x1, y1), fill=255, width=ray_w)
+            draw.ellipse((x0 - cap, y0 - cap, x0 + cap, y0 + cap), fill=255)
+            draw.ellipse((x1 - cap, y1 - cap, x1 + cap, y1 + cap), fill=255)
+    r_disc = s * (0.21 + 0.15 * p)
+    draw.ellipse((cx - r_disc, cy - r_disc, cx + r_disc, cy + r_disc), fill=255)
+    if p > 0.0:
+        cut_x = cx + s * (0.62 - 0.46 * p)
+        cut_y = cy - s * (0.46 - 0.34 * p)
+        r_cut = s * 0.31
+        draw.ellipse((cut_x - r_cut, cut_y - r_cut, cut_x + r_cut, cut_y + r_cut), fill=0)
+    return _tint_mask(mask, size, _theme_icon_color(dark))
+
+
+def _draw_system_pil(size, dark):
+    """Render the System contrast icon: circle split vertically, left half filled, right half outline."""
+    size = max(1, int(size))
+    s = size * 3
+    mask = Image.new('L', (s, s), 0)
+    draw = ImageDraw.Draw(mask)
+    cx = cy = s * 0.5
+    radius = s * 0.38
+    box = (cx - radius, cy - radius, cx + radius, cy + radius)
+    stroke = max(3, round(s * 0.09))
+    draw.pieslice(box, start=90, end=270, fill=255)
+    draw.ellipse(box, outline=255, width=stroke)
+    return _tint_mask(mask, size, _theme_icon_color(dark))
+
+
+def _theme_pil_image(mode, size, dark):
+    if mode not in _THEME_MODES:
+        raise ValueError(f'Unknown theme mode: {mode!r}')
+    size = max(1, int(size))
+    dark = bool(dark)
+    key = (mode, dark, size)
+    cached = _THEME_PIL_CACHE.get(key)
+    if cached is None:
+        if mode == 'light':
+            cached = _draw_sun_moon_pil(size, dark, 0.0)
+        elif mode == 'dark':
+            cached = _draw_sun_moon_pil(size, dark, 1.0)
+        else:
+            cached = _draw_system_pil(size, dark)
+        _THEME_PIL_CACHE[key] = cached
+    return cached
+
+
+def _theme_morph_pil_frames(from_mode, to_mode, size, dark, frames=THEME_MORPH_FRAMES):
+    if from_mode not in _THEME_MODES or to_mode not in _THEME_MODES:
+        raise ValueError(f'Unknown theme mode transition: {from_mode!r} -> {to_mode!r}')
+    size = max(1, int(size))
+    dark = bool(dark)
+    count = max(2, int(frames))
+    key = (from_mode, to_mode, dark, size, count)
+    cached = _THEME_MORPH_PIL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if from_mode == 'light' and to_mode == 'dark':
+        rendered = tuple(_draw_sun_moon_pil(size, dark, i / (count - 1)) for i in range(count))
+    elif from_mode == 'dark' and to_mode == 'light':
+        rendered = tuple(_draw_sun_moon_pil(size, dark, 1.0 - i / (count - 1)) for i in range(count))
+    else:
+        start_img = _theme_pil_image(from_mode, size, dark)
+        end_img = _theme_pil_image(to_mode, size, dark)
+        rendered = tuple(Image.blend(start_img, end_img, i / (count - 1)) for i in range(count))
+    _THEME_MORPH_PIL_CACHE[key] = rendered
+    return rendered
+
+
+def theme_icon(master, mode, size, dark):
+    """Draw the static header theme icon ('system', 'light', or 'dark') for the effective theme."""
+    if Image is None:
+        return None
+    return ImageTk.PhotoImage(_theme_pil_image(mode, size, dark), master=master)
+
+
+def theme_morph_frames(master, from_mode, to_mode, size, dark, frames=THEME_MORPH_FRAMES):
+    """Return cached PhotoImage frames morphing from_mode -> to_mode, or () when PIL is missing."""
+    if Image is None:
+        return ()
+    size = max(1, int(size))
+    dark = bool(dark)
+    count = max(2, int(frames))
+    cache_key = (from_mode, to_mode, dark, size, count)
+    try:
+        bucket = _THEME_PHOTO_CACHE.setdefault(master, {})
+    except TypeError:
+        bucket = None
+    if bucket is not None and cache_key in bucket:
+        return bucket[cache_key]
+    pil_frames = _theme_morph_pil_frames(from_mode, to_mode, size, dark, count)
+    photos = tuple(ImageTk.PhotoImage(frame, master=master) for frame in pil_frames)
+    if bucket is not None:
+        bucket[cache_key] = photos
+    return photos
 
 
 def currency_icons(master, assets, size):

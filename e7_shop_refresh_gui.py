@@ -29,7 +29,8 @@ from e7_history import (HistoryChangedError, delete_sessions, export_sessions,
                         read_sessions_indexed, started_sort_key)
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
-from e7_appearance import Scenery, ThemeHint, currency_icons, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon, star_icon
+from e7_appearance import (Scenery, THEME_MORPH_INTERVAL_MS, ThemeHint, avatar_icon, bug_icon, coffee_icon,
+                           currency_icons, github_icon, star_icon, theme_icon, theme_morph_frames, update_icon)
 from e7_links import REPOSITORY, PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
@@ -656,6 +657,10 @@ class RefreshGui(tk.Tk):
         self.plain_background = tk.BooleanVar(value=False)
         self.tidy_diagnostics = tk.BooleanVar(value=True)
         self._system_theme_job = None
+        self._theme_anim_job = None
+        self._theme_anim_frames = ()
+        self._theme_anim_index = 0
+        self.theme_images = {}
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
         # Ask GitHub every few hours whether a newer release exists (About dialog checkbox).
@@ -1257,23 +1262,7 @@ class RefreshGui(tk.Tk):
             self.option_add('*TCombobox*Listbox.' + option, color)
         self._build_checkbox_style(style)
         style.configure('Large.TCheckbutton', background=bg, foreground=fg)
-        style.configure('Tile.ThemeSwitch.TFrame', background=border)
-        segment_layout = [('Toolbutton.border', {'sticky': 'nswe', 'children': [
-            ('Toolbutton.focus', {'sticky': 'nswe', 'children': [
-                ('Toolbutton.padding', {'sticky': 'nswe', 'children': [
-                    ('Toolbutton.label', {'sticky': 'nswe'})]})]})]})]
-        style.layout('ThemeSegment.TRadiobutton', segment_layout)
-        style.configure('ThemeSegment.TRadiobutton', background=field, foreground=fg,
-                        bordercolor=field, lightcolor=field, darkcolor=field,
-                        borderwidth=0, relief='flat', padding=(self._dp(6), self._dp(6)),
-                        anchor='center', font=self.theme_segment_font,
-                        focuscolor='#60a5fa' if dark else '#1d4ed8')
-        style.map('ThemeSegment.TRadiobutton',
-                  background=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
-                  bordercolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
-                  lightcolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
-                  darkcolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
-                  foreground=[('selected', '#ffffff'), ('disabled', muted)])
+        self._refresh_theme_button_icons(dark)
         self.star_image = star_icon(self, self._dp(18), dark)
         self.star_button.configure(image=self.star_image or '',
                                    text=t('app.star') if self.star_image else f'★ {t("app.star")}')
@@ -1667,6 +1656,114 @@ class RefreshGui(tk.Tk):
             elif fallback_dark is not None:
                 self.dark_mode.set(bool(fallback_dark))
 
+    def _theme_icon_size(self):
+        return self._dp(25)
+
+    def _next_theme_mode(self, mode=None):
+        current = self.theme_mode.get() if mode is None else mode
+        if current not in THEME_MODES:
+            return THEME_MODES[0]
+        return THEME_MODES[(THEME_MODES.index(current) + 1) % len(THEME_MODES)]
+
+    def _theme_fallback_text(self, mode=None):
+        current = self.theme_mode.get() if mode is None else mode
+        if current == 'light':
+            return t('theme.light')
+        if current == 'dark':
+            return t('theme.dark')
+        return t('theme.system')
+
+    def _theme_hint_text(self):
+        mode = self.theme_mode.get()
+        if mode == 'light':
+            return t('theme.hint_light')
+        if mode == 'dark':
+            return t('theme.hint_dark')
+        return t('theme.hint_system')
+
+    def _cancel_theme_animation(self):
+        job = getattr(self, '_theme_anim_job', None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            self._theme_anim_job = None
+        self._theme_anim_frames = ()
+        self._theme_anim_index = 0
+
+    def _show_theme_button_state(self, image=None):
+        button = getattr(self, 'theme_button', None)
+        if button is None or not button.winfo_exists():
+            return
+        mode = self.theme_mode.get()
+        if mode not in THEME_MODES:
+            mode = 'system'
+        icon = self.theme_images.get(mode) if image is None else image
+        button.configure(
+            image=icon or '',
+            text='' if icon else self._theme_fallback_text(mode),
+        )
+
+    def _refresh_theme_button_icons(self, dark):
+        self._cancel_theme_animation()
+        size = self._theme_icon_size()
+        self.theme_images = {mode: theme_icon(self, mode, size, dark) for mode in THEME_MODES}
+        self._show_theme_button_state()
+
+    def _start_theme_animation(self, from_mode, to_mode):
+        self._cancel_theme_animation()
+        frames = theme_morph_frames(self, from_mode, to_mode, self._theme_icon_size(), self.dark_mode.get())
+        if not frames:
+            self._show_theme_button_state()
+            return
+        self._theme_anim_frames = frames
+        self._theme_anim_index = 0
+        self._step_theme_animation()
+
+    def _step_theme_animation(self):
+        job = self._theme_anim_job
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            self._theme_anim_job = None
+        button = getattr(self, 'theme_button', None)
+        if not self._theme_anim_frames or button is None or not button.winfo_exists():
+            self._theme_anim_frames = ()
+            self._theme_anim_index = 0
+            return
+        index = self._theme_anim_index
+        if index >= len(self._theme_anim_frames):
+            self._theme_anim_frames = ()
+            self._theme_anim_index = 0
+            self._show_theme_button_state()
+            return
+        frame = self._theme_anim_frames[index]
+        self._theme_anim_index = index + 1
+        if self._theme_anim_index < len(self._theme_anim_frames):
+            self._show_theme_button_state(image=frame)
+            try:
+                self._theme_anim_job = self.after(THEME_MORPH_INTERVAL_MS, self._step_theme_animation)
+            except tk.TclError:
+                self._theme_anim_frames = ()
+                self._theme_anim_index = 0
+        else:
+            self._theme_anim_frames = ()
+            self._theme_anim_index = 0
+            self._show_theme_button_state()
+
+    def _cycle_theme_mode(self):
+        was_animating = self._theme_anim_job is not None
+        previous = self.theme_mode.get()
+        if previous not in THEME_MODES:
+            previous = 'system'
+        target = self._next_theme_mode(previous)
+        self._select_theme_mode(target)
+        if not was_animating:
+            self._start_theme_animation(previous, target)
+
     def _select_theme_mode(self, mode=None):
         if mode is not None:
             if mode not in THEME_MODES:
@@ -1674,6 +1771,7 @@ class RefreshGui(tk.Tk):
             self.theme_mode.set(mode)
         elif self.theme_mode.get() not in THEME_MODES:
             return
+        self._cancel_theme_animation()
         self._apply_theme_mode_state()
         self._apply_theme()
         try:
@@ -1983,26 +2081,17 @@ class RefreshGui(tk.Tk):
         for code, name in LANGUAGES.items():
             self.language_menu.add_radiobutton(label=name, value=code, variable=self.language_choice,
                                                command=lambda code=code: self._choose_language(code))
-        self.theme_segment_font = tkfont.Font(self, family='Segoe UI', size=10)
-        self.theme_switch = ttk.Frame(header_actions, style='Tile.ThemeSwitch.TFrame', padding=dp(1))
-        self.theme_switch.pack(side='left')
-        self.theme_buttons = {}
-        self.theme_hints = {}
-        for index, (mode, label_key, hint_key) in enumerate((
-            ('system', 'theme.system', 'theme.system_hint'),
-            ('light', 'theme.light', 'theme.light_hint'),
-            ('dark', 'theme.dark', 'theme.dark_hint'),
-        )):
-            button = ttk.Radiobutton(
-                self.theme_switch, text=t(label_key), value=mode, variable=self.theme_mode,
-                command=lambda mode=mode: self._select_theme_mode(mode),
-                style='ThemeSegment.TRadiobutton', cursor='hand2', takefocus=True,
-            )
-            button.bind('<Return>', lambda _event, b=button: b.invoke())
-            button.bind('<KP_Enter>', lambda _event, b=button: b.invoke())
-            button.grid(row=0, column=index, sticky='ns', padx=(0 if index == 0 else dp(1), 0))
-            self.theme_buttons[mode] = button
-            self.theme_hints[mode] = ThemeHint(button, lambda key=hint_key: t(key))
+        self.theme_button = ttk.Button(
+            header_actions,
+            command=self._cycle_theme_mode,
+            padding=dp(6),
+            cursor='hand2',
+            takefocus=True,
+        )
+        self.theme_button.bind('<Return>', lambda _event: (self.theme_button.invoke(), 'break')[1])
+        self.theme_button.bind('<KP_Enter>', lambda _event: (self.theme_button.invoke(), 'break')[1])
+        self.theme_button.pack(side='left')
+        self.theme_hint = ThemeHint(self.theme_button, self._theme_hint_text)
         self.body_frame = body = ttk.Frame(self, padding=(dp(24), 0, dp(24), dp(20)))
         body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
@@ -4506,6 +4595,7 @@ class RefreshGui(tk.Tk):
             self.destroy()
 
     def destroy(self):
+        self._cancel_theme_animation()
         native_running = self._native_mouse_run and self.process and self.process.poll() is None
         if self.process_tree:
             self.process_tree.close()
