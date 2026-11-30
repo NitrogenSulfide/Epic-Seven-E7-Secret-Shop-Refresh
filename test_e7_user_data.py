@@ -497,12 +497,57 @@ class SearchTests(unittest.TestCase):
 
     def test_dialog_text_for_none_one_and_several(self):
         from e7_import_dialog import describe
-        self.assertIn('No settings from an older version were found', describe([])[0])
+        self.assertIn('No older copies (before 0.2.8) were found', describe([])[0])
         older_install(self.releases / 'E7 0.2.7')
         self.assertEqual(describe(self.find())[0],
                          f'Found settings and history from E7 0.2.7 ({self.releases}). Import them?')
         older_install(self.desktop / 'E7 0.2.6')
         self.assertIn('from 2 older versions', describe(self.find())[0])
+
+    def test_inspect_chosen_folder_distinguishes_older_shared_and_unrelated(self):
+        # 1) A 0.2.8+ release folder (with e7_user_data.py) and its runtime subfolder -> 'shared'.
+        modern = self.releases / 'E7 Secret Shop Refresh (smooth 7ee6e07)'
+        (modern / 'runtime').mkdir(parents=True)
+        (modern / 'e7_user_data.py').write_text('# shared data\n', encoding='utf-8')
+        (modern / 'VERSION').write_text('0.2.11\n', encoding='utf-8')
+        self.assertTrue(data.is_shared_settings_copy(modern))
+        self.assertTrue(data.is_shared_settings_copy(modern / 'runtime'))
+        self.assertEqual(data.inspect_chosen_folder(modern, data_dir=self.data), ('shared', None))
+        self.assertEqual(data.inspect_chosen_folder(modern / 'runtime', data_dir=self.data), ('shared', None))
+
+        # 2) A 0.2.8+ packaged folder recognized by exe + VERSION >= 0.2.8 (without .py files).
+        exe_only = self.releases / 'E7 0.2.8'
+        exe_only.mkdir()
+        (exe_only / 'E7 Secret Shop Refresh.exe').write_bytes(b'fixture')
+        (exe_only / 'VERSION').write_text('0.2.8-rc1\n', encoding='utf-8')
+        self.assertEqual(data.inspect_chosen_folder(exe_only, data_dir=self.data), ('shared', None))
+
+        # 3) The shared per-user data folder itself (and a subfolder inside it) -> 'shared'.
+        self.data.mkdir(parents=True)
+        (self.data / 'ShopRefreshGUI.ini').write_text('[GUI]\n', encoding='utf-8')
+        (self.data / 'legacy-backup').mkdir()
+        self.assertEqual(data.inspect_chosen_folder(self.data, data_dir=self.data), ('shared', None))
+        self.assertEqual(data.inspect_chosen_folder(self.data / 'legacy-backup', data_dir=self.data), ('shared', None))
+
+        # 4) An older (< 0.2.8) copy with settings -> 'older'.
+        old = self.releases / 'E7 0.2.7'
+        older_install(old)
+        kind, install = data.inspect_chosen_folder(old, data_dir=self.data)
+        self.assertEqual(kind, 'older')
+        self.assertEqual(install.folder, old)
+
+        # 5) An older copy that was never run (VERSION 0.2.7, no settings) -> 'not_found'.
+        unused_old = self.releases / 'E7 0.2.7 unused'
+        (unused_old / 'runtime').mkdir(parents=True)
+        (unused_old / 'E7 Secret Shop Refresh.exe').write_bytes(b'fixture')
+        (unused_old / 'VERSION').write_text('0.2.7\n', encoding='utf-8')
+        self.assertEqual(data.inspect_chosen_folder(unused_old, data_dir=self.data), ('not_found', None))
+
+        # 6) An unrelated folder (even with a VERSION file) -> 'not_found'.
+        other = self.desktop / 'OtherProject'
+        other.mkdir()
+        (other / 'VERSION').write_text('3.0.0\n', encoding='utf-8')
+        self.assertEqual(data.inspect_chosen_folder(other, data_dir=self.data), ('not_found', None))
 
     def test_dialog_text_survives_impossible_times(self):
         from e7_import_dialog import describe, _shorten

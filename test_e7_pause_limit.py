@@ -85,16 +85,24 @@ class _FakeWine:
 
 class PauseLimitCliAndVerifyTests(unittest.TestCase):
     def test_validate_pause_limit_accepts_bounds_and_rejects_invalid(self):
-        for raw, expected in ((5, 5), ('5', 5), (10, 10), ('30', 30), (' 45 ', 45), ('007', 7), (120, 120), ('120', 120)):
+        for raw, expected in ((5, 5), ('5', 5), (10, 10), ('30', 30), (' 45 ', 45), ('007', 7), (99, 99), ('99', 99)):
             with self.subTest(raw=raw):
                 self.assertEqual(validate_pause_limit(raw), expected)
-        for bad in (4, '4', 121, '121', 0, '0', -5, '-5', 'x', '', '   ', '10.5', 10.5, True, False, None, '9' * 5000):
+        for bad in (4, '4', 100, '100', 120, '120', 0, '0', -5, '-5', 'x', '', '   ', '10.5', 10.5, True, False, None, '9' * 5000):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_pause_limit(bad)
 
-    def test_background_cli_accepts_5_and_120_defaults_to_10_and_rejects_bad(self):
+    def test_validate_pause_limit_key_accepts_digits_up_to_99_and_rejects_other_input(self):
+        for ok in ('', '0', '5', '7', '42', '99'):
+            with self.subTest(ok=ok):
+                self.assertTrue(gui.validate_pause_limit_key(ok))
+        for bad in ('a', '123', '100', '4.5', '-1', ' 5', '5 ', '4a', '+5'):
+            with self.subTest(bad=bad):
+                self.assertFalse(gui.validate_pause_limit_key(bad))
+
+    def test_background_cli_accepts_5_and_99_defaults_to_10_and_rejects_bad(self):
         base = ['--background-session', '--budget', '3', '--delay', '.3', '--stop-key', 'esc', '--random-offset', 'no']
-        for extra, expected in (([], 10), (['--pause-limit', '5'], 5), (['--pause-limit', '120'], 120)):
+        for extra, expected in (([], 10), (['--pause-limit', '5'], 5), (['--pause-limit', '99'], 99)):
             with self.subTest(extra=extra), \
                     patch('e7_background_refresh.E7BackgroundShopRefresh') as session, \
                     patch('e7_background_refresh.threading.Thread'), \
@@ -102,7 +110,7 @@ class PauseLimitCliAndVerifyTests(unittest.TestCase):
                 session.return_value.input_trace.enabled = False
                 self.assertEqual(run_background_session(base + extra), 0)
             self.assertEqual(session.call_args.kwargs['pause_limit'], expected)
-        for bad in ('4', '121', 'x', '-1', '10.5'):
+        for bad in ('4', '100', '120', 'x', '-1', '10.5'):
             with self.subTest(bad=bad), \
                     patch('e7_background_refresh.E7BackgroundShopRefresh') as session, \
                     contextlib.redirect_stderr(io.StringIO()):
@@ -111,10 +119,10 @@ class PauseLimitCliAndVerifyTests(unittest.TestCase):
             self.assertEqual(exited.exception.code, 2)
             session.assert_not_called()
 
-    def test_mouse_cli_accepts_5_and_120_defaults_to_10_and_rejects_bad(self):
+    def test_mouse_cli_accepts_5_and_99_defaults_to_10_and_rejects_bad(self):
         window = json.dumps(dict(handle=123, pid=456, title='fake', rectangle=[0, 0, 1920, 1080]))
         base = ['--mouse-session', window, '--budget', '3', '--delay', '.3', '--stop-key', 'esc', '--random-offset', 'no']
-        for extra, expected in (([], 10), (['--pause-limit', '5'], 5), (['--pause-limit', '120'], 120)):
+        for extra, expected in (([], 10), (['--pause-limit', '5'], 5), (['--pause-limit', '99'], 99)):
             with self.subTest(extra=extra), \
                     patch('e7_mouse_refresh.E7MouseShopRefresh') as session, \
                     patch('e7_mouse_refresh.threading.Thread'), \
@@ -122,7 +130,7 @@ class PauseLimitCliAndVerifyTests(unittest.TestCase):
                 session.return_value.input_trace.enabled = False
                 self.assertEqual(run_mouse_session(base + extra), 0)
             self.assertEqual(session.call_args.kwargs['pause_limit'], expected)
-        for bad in ('4', '121', 'x', '-1', '10.5'):
+        for bad in ('4', '100', '120', 'x', '-1', '10.5'):
             with self.subTest(bad=bad), \
                     patch('e7_mouse_refresh.E7MouseShopRefresh') as session, \
                     contextlib.redirect_stderr(io.StringIO()):
@@ -186,7 +194,7 @@ class PauseLimitTransportTests(unittest.TestCase):
         self.assertEqual(bg.PAUSE_LIMIT, 10)
         self.assertEqual(nm.PAUSE_LIMIT, 10)
         self.assertEqual(gui.POINTER_PAUSE_LIMIT, 10)
-        self.assertEqual((MIN_PAUSE_LIMIT, MAX_PAUSE_LIMIT, PAUSE_LIMIT), (5, 120, 10))
+        self.assertEqual((MIN_PAUSE_LIMIT, MAX_PAUSE_LIMIT, PAUSE_LIMIT), (5, 99, 10))
 
     def test_background_pause_uses_configured_limit_and_message_names_value(self):
         for limit, ticks in ((5, [0, 2, 4.9, 5]), (30, [0, 10, 20, 29.9, 30])):
@@ -217,7 +225,7 @@ class PauseLimitTransportTests(unittest.TestCase):
         self.assertEqual(wine.sent, [])
 
     def test_background_rejects_invalid_pause_limit(self):
-        for bad in (4, 121, 'x'):
+        for bad in (4, 100, 120, 'x'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.make_background(pause_limit=bad)
 
@@ -249,7 +257,7 @@ class PauseLimitTransportTests(unittest.TestCase):
         sender.assert_not_called()
 
     def test_mouse_rejects_invalid_pause_limit(self):
-        for bad in (4, 121, 'x'):
+        for bad in (4, 100, 120, 'x'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.make_mouse(pause_limit=bad)
 
@@ -301,19 +309,44 @@ class PauseLimitGuiTests(unittest.TestCase):
 
     def test_clamp_pause_limit_helper(self):
         cases = (
-            ('5', 5), ('10', 10), ('30', 30), ('120', 120), (' 45 ', 45), ('007', 7),
-            ('4', 5), ('0', 5), ('-5', 5), ('121', 120), ('999999', 120), ('9' * 5000, 120),
+            ('5', 5), ('10', 10), ('30', 30), ('99', 99), (' 45 ', 45), ('007', 7),
+            ('4', 5), ('0', 5), ('-5', 5), ('100', 99), ('120', 99), ('999999', 99), ('9' * 5000, 99),
             ('abc', 10), ('', 10), ('10.5', 10), ('50%', 10), ('--5', 10), (None, 10), (True, 10),
         )
         for raw, expected in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(gui.clamp_pause_limit(raw), expected)
 
+    def test_spinbox_key_validation_allows_up_to_two_digits_and_rejects_paste(self):
+        spin = self.app.pause_limit_spin
+        self.assertEqual((float(spin.cget('from')), float(spin.cget('to'))), (5.0, 99.0))
+        self.assertEqual(str(spin.cget('validate')), 'key')
+        # Blank while editing is allowed.
+        spin.delete(0, 'end')
+        self.assertEqual(self.app.pause_limit.get(), '')
+        # Valid 1- and 2-digit entries are accepted.
+        spin.insert('end', '7')
+        self.assertEqual(self.app.pause_limit.get(), '7')
+        spin.delete(0, 'end')
+        spin.insert('end', '42')
+        self.assertEqual(self.app.pause_limit.get(), '42')
+        # A 3rd digit is rejected.
+        spin.insert('end', '3')
+        self.assertEqual(self.app.pause_limit.get(), '42')
+        # Non-digit or multi-char invalid paste is rejected.
+        for bad in ('a', '123', '100', '4.5', '-1'):
+            with self.subTest(bad=bad):
+                spin.delete(0, 'end')
+                spin.insert('end', bad)
+                self.assertEqual(self.app.pause_limit.get(), '')
+
     def test_load_save_clamp_and_focus_out_revert(self):
         self.assertEqual(self.app.pause_limit.get(), '10')
         self.assertIn(self.app.pause_limit_spin, self.app.settings_widgets)
         self.assertIn('Mouse', self.app.pause_limit_hint.text())
         self.assertIn('Background', self.app.pause_limit_hint.text())
+        self.assertIn('99', self.app.pause_limit_hint.text())
+        self.assertNotIn('120', self.app.pause_limit_hint.text())
 
         # Save on change and reload.
         self.app.pause_limit.set('30')
@@ -324,15 +357,15 @@ class PauseLimitGuiTests(unittest.TestCase):
         self.assertIn('pause_limit = 45', gui.GUI_CONFIG_FILE.read_text(encoding='utf-8'))
 
         # Invalid text does not overwrite the saved value and reverts on commit/focus-out.
-        for bad in ('', 'abc', '4', '121'):
+        for bad in ('', 'abc', '4', '100'):
             with self.subTest(bad=bad):
                 self.app.pause_limit.set(bad)
                 self.assertIn('pause_limit = 45', gui.GUI_CONFIG_FILE.read_text(encoding='utf-8'))
                 self.app._commit_pause_limit()
                 self.assertEqual(self.app.pause_limit.get(), '45')
 
-        # Loading from INI clamps to 5–120 and maps garbage to 10.
-        for raw, expected in (('30', '30'), ('2', '5'), ('-10', '5'), ('999', '120'), ('garbage', '10'), ('50%', '10')):
+        # Loading from INI clamps to 5–99 (including legacy 120) and maps garbage to 10.
+        for raw, expected in (('30', '30'), ('2', '5'), ('-10', '5'), ('120', '99'), ('999', '99'), ('garbage', '10'), ('50%', '10')):
             with self.subTest(raw=raw):
                 gui.GUI_CONFIG_FILE.write_text(f'[GUI]\npause_limit = {raw}\n', encoding='utf-8')
                 self.app._load_config()
@@ -448,6 +481,10 @@ class PauseLimitGuiTests(unittest.TestCase):
             self.assertNotEqual(en, key)
             self.assertNotEqual(pt, key)
             self.assertNotEqual(en, pt)
+        for locale in ('en', 'pt_BR'):
+            hint = e7_i18n.t('settings.pause_limit_hint', locale)
+            self.assertIn('99', hint)
+            self.assertNotIn('120', hint)
 
 
 if __name__ == '__main__':
