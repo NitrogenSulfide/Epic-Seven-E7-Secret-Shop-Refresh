@@ -13,6 +13,8 @@
   still work.
 • If something unexpected goes wrong, a crash window shows a report you can
   copy (personal paths removed), and the report is also saved to the logs.
+• Fixed: closing the window while a button's tooltip was about to appear
+  could raise a hidden error during shutdown.
 
 0.2.11 (beta) · Faster update notice
 
