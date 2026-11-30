@@ -18,6 +18,7 @@ TOP_MARGIN_SLOP = 16
 MIN_TITLEBAR_VISIBLE = 60
 
 _GEOMETRY_RE = re.compile(r'^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$')
+_POSITION_RE = re.compile(r'^\+(-?\d+)\+(-?\d+)$')
 _HMONITOR = getattr(wintypes, 'HMONITOR', wintypes.HANDLE)
 
 
@@ -147,6 +148,37 @@ def fit_geometry(geometry, *, fallback_work_area=None, api=None, os_name=None):
     x = min(max(x, wl), wr - width)
     y = min(max(y, wt), wb - height)
     return f'{width}x{height}+{x}+{y}'
+
+
+def parse_position(text):
+    """Parse a Tk '+X+Y' position (signed X/Y allowed) into (x, y), or None."""
+    if not isinstance(text, str):
+        return None
+    match = _POSITION_RE.fullmatch(text.strip())
+    if not match:
+        return None
+    x, y = (int(part) for part in match.groups())
+    if abs(x) > 65536 or abs(y) > 65536:
+        return None
+    return x, y
+
+
+def place_on_monitor(position, size, *, fallback_work_area=None, api=None, os_name=None):
+    """'+X+Y' for a window of size (w, h) at position, moved fully onto its monitor.
+
+    None when the position is malformed or no connected monitor shows enough of it.
+    """
+    parsed = parse_position(position)
+    if parsed is None:
+        return None
+    width, height = max(1, int(size[0])), max(1, int(size[1]))
+    geometry = format_geometry(width, height, *parsed)
+    if not is_geometry_visible(geometry, fallback_work_area=fallback_work_area, api=api, os_name=os_name):
+        return None
+    fitted = parse_geometry(fit_geometry(geometry, fallback_work_area=fallback_work_area, api=api, os_name=os_name))
+    if fitted is None:
+        return None
+    return f'+{fitted[2]}+{fitted[3]}'
 
 
 def is_window_maximized(window):

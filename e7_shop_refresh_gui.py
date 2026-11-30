@@ -553,6 +553,7 @@ class RefreshGui(tk.Tk):
         self._persisted_window_state = ('', False)
         self._window_state_job = None
         self._window_state_ready = False
+        self._compact_position = None
         self._crash_handler = None
         self._instance_guard = None
         self._deferred_instance_guard = False
@@ -667,7 +668,8 @@ class RefreshGui(tk.Tk):
         self._load_config()
         self._build_ui()
         self.scenery = Scenery(self, ASSET_DIR)
-        self.tracker = CompactTracker(self, ASSET_DIR, (self.header_frame, self.body_frame))
+        self.tracker = CompactTracker(self, ASSET_DIR, (self.header_frame, self.body_frame),
+                                      position=self._compact_position, on_position=self._save_compact_position)
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
         self.status.trace_add('write', lambda *_: self._update_compact_button())
         self.status.trace_add('write', lambda *_: self.status.get() != 'Paused' and self._clear_pointer_alert())
@@ -883,6 +885,20 @@ class RefreshGui(tk.Tk):
             return
         try:
             self._write_window_state()
+        except (OSError, UnicodeError, configparser.Error):
+            pass
+
+    def _save_compact_position(self, position):
+        """Persist the compact bar's own '+X+Y' after the user moved it."""
+        if getattr(self, '_restart_required', False) or window_state.parse_position(position) is None:
+            return
+        self._compact_position = position
+        try:
+            parser = _read_gui_preferences(GUI_CONFIG_FILE)
+            if not parser.has_section('GUI'):
+                parser.add_section('GUI')
+            parser['GUI']['compact_position'] = position
+            _write_gui_preferences(GUI_CONFIG_FILE, parser)
         except (OSError, UnicodeError, configparser.Error):
             pass
 
@@ -2364,6 +2380,8 @@ class RefreshGui(tk.Tk):
                 self._window_maximized = parser.getboolean('GUI', 'window_maximized', fallback=False)
             except ValueError:  # a hand-edited value must not skip the preferences after it
                 self._window_maximized = False
+            compact_position = parser.get('GUI', 'compact_position', raw=True, fallback='').strip()
+            self._compact_position = compact_position if window_state.parse_position(compact_position) else None
             # Before 0.2.7 "Sounds" off also silenced the callouts. Now they are
             # separate pills; keep an older all-quiet choice quiet, once.
             if not parser.getboolean('GUI', 'sound_callouts_separate', fallback=False) and not self.sound_enabled.get():

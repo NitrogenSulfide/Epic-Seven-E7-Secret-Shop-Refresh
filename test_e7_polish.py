@@ -406,6 +406,98 @@ class WindowStateTests(unittest.TestCase):
                 app.destroy()
 
 
+class CompactBarPositionTests(unittest.TestCase):
+    """F2 rest: the compact bar remembers its own spot, clamped to connected monitors."""
+
+    WORK = (0, 0, 1920, 1040)
+
+    def test_place_on_monitor_keeps_clamps_and_rejects(self):
+        place = lambda pos, size=(600, 60): ws.place_on_monitor(pos, size, fallback_work_area=self.WORK, os_name='posix')
+        self.assertEqual(place('+100+200'), '+100+200')
+        self.assertEqual(place('+1700+900'), '+1320+900')  # mostly off the right edge: pulled fully on screen
+        self.assertIsNone(place('+100+1000'))  # its top edge is below the reachable area
+        self.assertEqual(place('+-50+10'), '+0+10')
+        self.assertIsNone(place('+5000+200'))  # monitor gone
+        self.assertIsNone(place('600x60+10+10'))
+        self.assertIsNone(place(''))
+        self.assertIsNone(ws.place_on_monitor(None, (600, 60), fallback_work_area=self.WORK, os_name='posix'))
+        self.assertEqual(ws.parse_position('+-1920+0'), (-1920, 0))
+        self.assertIsNone(ws.parse_position('+1+2+3'))
+
+    def _bar(self, *, geometry, state='normal', placed='+100+200', saved_position='+300+40', position=None):
+        from e7_tracker import CompactTracker
+        root = Mock()
+        root.state.return_value = state
+        root.geometry.return_value = geometry
+        root.winfo_reqwidth.return_value, root.winfo_reqheight.return_value = 600, 60
+        root.winfo_width.return_value, root.winfo_height.return_value = 600, 60
+        root._screen_work_area.return_value = (0, 0, 1920, 1040)
+        bar = CompactTracker.__new__(CompactTracker)
+        bar.root, bar._placed, bar.position = root, placed, position
+        bar._saved = {'position': saved_position}
+        bar.on_position = Mock()
+        return bar
+
+    def test_only_a_moved_normal_bar_is_saved(self):
+        moved = self._bar(geometry='600x60+800+20')
+        moved._remember_moved_position()
+        moved.on_position.assert_called_once_with('+800+20')
+        self.assertEqual(moved.position, '+800+20')
+        still = self._bar(geometry='600x60+100+200')
+        still._remember_moved_position()
+        still.on_position.assert_not_called()
+        self.assertIsNone(still.position)
+        minimized = self._bar(geometry='600x60+-32000+-32000', state='iconic')
+        minimized._remember_moved_position()
+        minimized.on_position.assert_not_called()
+        with patch.object(ws, 'is_geometry_visible', return_value=False):
+            lost = self._bar(geometry='600x60+30000+20')
+            lost._remember_moved_position()  # off every monitor: keep the last good spot
+        lost.on_position.assert_not_called()
+        failing = self._bar(geometry='600x60+800+20')
+        failing.on_position.side_effect = OSError('disk full')
+        failing._remember_moved_position()  # never raises into restore()
+
+    def test_saved_spot_on_a_missing_monitor_falls_back_to_the_main_window(self):
+        bar = self._bar(geometry='600x60+300+40')
+        with patch.object(ws, 'is_geometry_visible', side_effect=lambda g, **kw: not g.endswith('+5000+10')):
+            with patch.object(ws, 'fit_geometry', side_effect=lambda g, **kw: g):
+                self.assertEqual(bar._place('+5000+10'), '+300+40')
+        bar.root.geometry.assert_any_call('+300+40')
+
+    def test_a_dropped_move_is_set_again(self):
+        # Tk on Windows can drop a position given with a size change; restore() must still land it.
+        bar = self._bar(geometry='')
+        bar.root.geometry.side_effect = [None, '3000x1880+400+30', None]  # set, read back (dropped), set again
+        bar._move_to('+420+48')
+        self.assertEqual([c.args for c in bar.root.geometry.call_args_list], [('+420+48',), (), ('+420+48',)])
+
+    def test_compact_position_loads_validated_and_saves(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            gui_config = root / 'ShopRefreshGUI.ini'
+            for name, value in (('APP_DIR', root), ('DATA_DIR', root), ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                                ('GUI_CONFIG_FILE', gui_config), ('HISTORY_FILE', root / 'history.csv')):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            stack.enter_context(patch.object(
+                gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+            for text, expected in (('+-1500+30', '+-1500+30'), ('nonsense', None)):
+                gui_config.write_text(f'[GUI]\ncontrol_mode = ADB\ncompact_position = {text}\n', encoding='utf-8')
+                app = gui.RefreshGui()
+                app.withdraw()
+                try:
+                    self.assertEqual(app.tracker.position, expected)
+                    app.tracker.on_position('+640+12')
+                    parser = configparser.ConfigParser()
+                    parser.read(gui_config, encoding='utf-8')
+                    self.assertEqual(parser.get('GUI', 'compact_position'), '+640+12')
+                    self.assertEqual(parser.get('GUI', 'control_mode'), 'ADB')
+                finally:
+                    app.destroy()
+
+
 class CrashHandlerTests(unittest.TestCase):
     """F4: anonymized crash logs, non-recursive dialog, Copy report, control exceptions, cleanup."""
 

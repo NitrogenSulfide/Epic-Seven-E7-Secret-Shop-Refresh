@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from e7_appearance import ThemeHint, currency_icons
+import e7_window_state as window_state
 from e7_i18n import current_locale, t
 
 # Statuses that end compact view: the session is stopping, has ended or
@@ -39,11 +40,16 @@ def short_remaining(text):
 
 
 class CompactTracker:
-    def __init__(self, root, assets, full_widgets):
+    def __init__(self, root, assets, full_widgets, *, position=None, on_position=None):
         self.root = root
         self.full_widgets = full_widgets
         self.active = False
         self._saved = None
+        # The bar's own '+X+Y' once the user has moved it; None means it opens
+        # where the main window is. on_position(text) persists a new one.
+        self.position = position if window_state.parse_position(position) else None
+        self.on_position = on_position
+        self._placed = None
         dp = root._dp
         self.frame = frame = ttk.Frame(root, padding=(dp(12), dp(8)))
         self.icons = currency_icons(root, assets, dp(22))
@@ -115,8 +121,75 @@ class CompactTracker:
         # An empty geometry lets the bar follow its content, so growing counts
         # never push the Stop button out of view.
         root.geometry('')
-        root.geometry(self._saved['position'])
+        target = self.position or self._saved['position']
+        if target:
+            root.geometry(target)
         root.attributes('-topmost', True)
+        self._placed = self._place(target)
+
+    def _place(self, target):
+        """Keep the bar whole on a connected monitor; return where it ended up."""
+        root = self.root
+        try:
+            root.update_idletasks()
+            size = (root.winfo_reqwidth(), root.winfo_reqheight())
+            work = root._screen_work_area() if hasattr(root, '_screen_work_area') else None
+            fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
+            placed = window_state.place_on_monitor(target, size, fallback_work_area=fallback) if target else None
+            if placed is None and target != self._saved['position'] and self._saved['position']:
+                # The saved bar spot is on a monitor that is gone: use the main window's spot.
+                placed = window_state.place_on_monitor(self._saved['position'], size, fallback_work_area=fallback)
+            if placed is not None:
+                self._move_to(placed)
+            return self._current_position()
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            return None
+
+    def _move_to(self, position):
+        """Set the window's position and confirm it.
+
+        Tk on Windows can drop a position given in the same update as a size
+        change (after geometry('') or when the bar grows back to full size),
+        leaving the window where it was. Settle, check, and set it once more.
+        """
+        root = self.root
+        root.geometry(position)
+        root.update_idletasks()
+        if self._current_position() != position:
+            root.geometry(position)
+            root.update_idletasks()
+
+    def _current_position(self):
+        try:
+            parsed = window_state.parse_geometry(self.root.geometry())
+        except tk.TclError:
+            return None
+        return f'+{parsed[2]}+{parsed[3]}' if parsed else None
+
+    def _remember_moved_position(self):
+        """Save the bar's spot only when the user dragged it somewhere new."""
+        try:
+            if self.root.state() != 'normal':
+                return  # a minimized bar reports a parking spot, not where the user put it
+        except tk.TclError:
+            return
+        current = self._current_position()
+        if current is None or self._placed is None or current == self._placed:
+            return
+        try:
+            size = (self.root.winfo_width(), self.root.winfo_height())
+            work = self.root._screen_work_area() if hasattr(self.root, '_screen_work_area') else None
+            fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
+            if window_state.place_on_monitor(current, size, fallback_work_area=fallback) is None:
+                return  # dragged off every monitor: keep the last good spot
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            return
+        self.position = current
+        if self.on_position is not None:
+            try:
+                self.on_position(current)
+            except Exception:  # persisting is a comfort; it must never block restoring the window
+                pass
 
     def restore(self):
         root = self.root
@@ -124,6 +197,7 @@ class CompactTracker:
             return
         self.active = False
         saved = self._saved
+        self._remember_moved_position()
         root.attributes('-topmost', False)
         self.frame.grid_remove()
         root.rowconfigure(0, weight=0)
@@ -132,6 +206,12 @@ class CompactTracker:
         root.resizable(True, True)
         root.minsize(*saved['minsize'])
         root.geometry(saved['geometry'])
+        parsed = window_state.parse_geometry(saved['geometry'])
+        if parsed is not None:
+            try:
+                self._move_to(f'+{parsed[2]}+{parsed[3]}')
+            except tk.TclError:
+                pass
         if saved['zoomed']:
             root.state('zoomed')
         if hasattr(root, 'scenery'):
