@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import io
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -216,6 +217,8 @@ def delete_sessions(path, row_indexes, expected_rows, archive_dir=None):
         with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent, suffix='.csv.tmp', delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(rewritten)
+            stream.flush()
+            os.fsync(stream.fileno())
         temporary.replace(path)
     finally:
         if temporary is not None and temporary.exists():

@@ -293,9 +293,9 @@ class LocalizationPolishTests(unittest.TestCase):
                    'Friendship bookmark', 'Legacy extra fields')
         for language, labels in (
             ('en', ('Mode', 'Duration', 'Skystone', 'Gold', 'Covenant buys', 'Mystic buys', 'Friendship buys',
-                    'Started (UTC)', 'Control', 'Outcome')),
+                    'Started', 'Control', 'Outcome')),
             ('pt_BR', ('Modo', 'Duração', 'Skystones', 'Ouro', 'Compras de Bookmarks', 'Compras de Mystics',
-                       'Compras de amizade', 'Início (UTC)', 'Controle', 'Resultado')),
+                       'Compras de amizade', 'Início', 'Controle', 'Resultado')),
         ):
             with self.subTest(language=language), self.window(language) as (app, folder):
                 self.assertEqual(app.history['columns'], ids)

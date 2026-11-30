@@ -167,7 +167,7 @@
   "history.column_mystic": "Mystic buys",
   "history.column_outcome": "Outcome",
   "history.column_skystone": "Skystone",
-  "history.column_started": "Started (UTC)",
+  "history.column_started": "Started",
   "history.delete": "Delete selected",
   "history.delete_changed": "The history file changed before deletion. Nothing was removed; reload and try again.",
   "history.delete_confirm_many": "Remove {count} selected sessions from history? The original CSV is archived in {folder}.",

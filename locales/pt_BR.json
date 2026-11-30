@@ -167,7 +167,7 @@
   "history.column_mystic": "Compras de Mystics",
   "history.column_outcome": "Resultado",
   "history.column_skystone": "Skystones",
-  "history.column_started": "Início (UTC)",
+  "history.column_started": "Início",
   "history.delete": "Excluir seleção",
   "history.delete_changed": "O arquivo de histórico mudou antes da exclusão. Nada foi removido; tente novamente.",
   "history.delete_confirm_many": "Remover {count} sessões selecionadas do histórico? O CSV original fica arquivado em {folder}.",

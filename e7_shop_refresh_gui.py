@@ -4024,6 +4024,8 @@ class RefreshGui(tk.Tk):
                         t('history.delete_confirm_many', count=count, folder=HISTORY_FILE.parent / 'archive'))
         if not messagebox.askyesno(t('history.delete_title'), confirm_text, parent=self):
             return
+        if self._checking_connection or (self.process and self.process.poll() is None):
+            return  # a session started while the question was open
         row_indexes = [entry['index'] for entry in targets]
         expected_rows = [entry['raw'] for entry in targets]
         try:
