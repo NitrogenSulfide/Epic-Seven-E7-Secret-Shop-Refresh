@@ -1,0 +1,221 @@
+"""Main-window geometry persistence, monitor visibility checks, and taskbar flashing."""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import os
+import re
+import tkinter as tk
+
+MONITOR_DEFAULTTONULL = 0
+FLASHW_TRAY = 0x00000002
+FLASHW_TIMERNOFG = 0x0000000C
+GA_ROOT = 2
+
+MIN_VISIBLE_WIDTH = 200
+MIN_VISIBLE_HEIGHT = 120
+TOP_MARGIN_SLOP = 16
+MIN_TITLEBAR_VISIBLE = 60
+
+_GEOMETRY_RE = re.compile(r'^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$')
+_HMONITOR = getattr(wintypes, 'HMONITOR', wintypes.HANDLE)
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ('cbSize', wintypes.DWORD),
+        ('rcMonitor', wintypes.RECT),
+        ('rcWork', wintypes.RECT),
+        ('dwFlags', wintypes.DWORD),
+    ]
+
+
+class FLASHWINFO(ctypes.Structure):
+    _fields_ = [
+        ('cbSize', wintypes.UINT),
+        ('hwnd', wintypes.HWND),
+        ('dwFlags', wintypes.DWORD),
+        ('uCount', wintypes.UINT),
+        ('dwTimeout', wintypes.DWORD),
+    ]
+
+
+def parse_geometry(text):
+    """Parse a Tk 'WxH+X+Y' string (signed X/Y allowed) into (w, h, x, y), or None."""
+    if not isinstance(text, str):
+        return None
+    match = _GEOMETRY_RE.fullmatch(text.strip())
+    if not match:
+        return None
+    width, height, x, y = (int(part) for part in match.groups())
+    if width <= 0 or height <= 0 or width > 32768 or height > 32768:
+        return None
+    if abs(x) > 65536 or abs(y) > 65536:
+        return None
+    return width, height, x, y
+
+
+def format_geometry(width, height, x, y):
+    return f'{int(width)}x{int(height)}+{int(x)}+{int(y)}'
+
+
+def _user32_monitor_api():
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+    user32.MonitorFromRect.restype = _HMONITOR
+    user32.GetMonitorInfoW.argtypes = [_HMONITOR, ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    return user32
+
+
+def monitor_work_area_for_rect(rect, *, api=None, os_name=None):
+    """Return the (left, top, right, bottom) work area of the monitor overlapping rect, or None."""
+    os_name = os.name if os_name is None else os_name
+    if os_name != 'nt':
+        return None
+    left, top, right, bottom = rect
+    try:
+        user32 = _user32_monitor_api() if api is None else api
+        win_rect = wintypes.RECT(left, top, right, bottom)
+        monitor = user32.MonitorFromRect(ctypes.byref(win_rect), MONITOR_DEFAULTTONULL)
+        if not monitor:
+            return None
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        return int(work.left), int(work.top), int(work.right), int(work.bottom)
+    except (AttributeError, OSError, ValueError, TypeError):
+        return None
+
+
+def rect_overlaps_work_area(rect, work_area):
+    """True when rect overlaps work_area sensibly and keeps its title bar reachable."""
+    left, top, right, bottom = rect
+    width, height = right - left, bottom - top
+    wl, wt, wr, wb = work_area
+    if width <= 0 or height <= 0 or wr <= wl or wb <= wt:
+        return False
+    overlap_x = min(right, wr) - max(left, wl)
+    overlap_y = min(bottom, wb) - max(top, wt)
+    if overlap_x < min(width, MIN_VISIBLE_WIDTH):
+        return False
+    if overlap_y < min(height, MIN_VISIBLE_HEIGHT):
+        return False
+    if top < wt - TOP_MARGIN_SLOP or top > wb - min(height, MIN_TITLEBAR_VISIBLE):
+        return False
+    return True
+
+
+def is_geometry_visible(geometry, *, min_size=(1, 1), fallback_work_area=None, api=None, os_name=None):
+    """True when saved geometry meets min_size and overlaps a connected monitor's work area."""
+    parsed = parse_geometry(geometry)
+    if parsed is None:
+        return False
+    width, height, x, y = parsed
+    min_w, min_h = min_size
+    if width < min_w or height < min_h:
+        return False
+    rect = (x, y, x + width, y + height)
+    os_name = os.name if os_name is None else os_name
+    if os_name == 'nt':
+        work_area = monitor_work_area_for_rect(rect, api=api, os_name='nt')
+    else:
+        work_area = fallback_work_area
+    if work_area is None:
+        return False
+    return rect_overlaps_work_area(rect, work_area)
+
+
+def is_window_maximized(window):
+    """True when window is maximized on Windows ('zoomed') or X11 (-zoomed)."""
+    try:
+        if window.state() == 'zoomed':
+            return True
+    except (AttributeError, tk.TclError):
+        pass
+    try:
+        return bool(window.attributes('-zoomed'))
+    except (AttributeError, tk.TclError):
+        return False
+
+
+def set_window_maximized(window, maximized):
+    """Apply maximized state on Windows or X11, ignoring unsupported backends."""
+    if maximized:
+        try:
+            window.state('zoomed')
+            return True
+        except tk.TclError:
+            pass
+        try:
+            window.attributes('-zoomed', True)
+            return True
+        except tk.TclError:
+            return False
+    try:
+        if window.state() == 'zoomed':
+            window.state('normal')
+            return True
+    except tk.TclError:
+        pass
+    try:
+        if window.attributes('-zoomed'):
+            window.attributes('-zoomed', False)
+            return True
+    except tk.TclError:
+        pass
+    return False
+
+
+def _window_hwnd(window, user32=None):
+    """Top-level Win32 HWND for a Tk window, or 0."""
+    try:
+        hwnd = int(window.wm_frame(), 16)
+        if hwnd:
+            return hwnd
+    except (AttributeError, TypeError, ValueError, RuntimeError, tk.TclError):
+        pass
+    if user32 is not None:
+        try:
+            wid = window.winfo_id()
+            if wid:
+                return int(user32.GetAncestor(wid, GA_ROOT) or 0)
+        except (AttributeError, TypeError, ValueError, OSError, tk.TclError):
+            pass
+    return 0
+
+
+def flash_taskbar(window, *, api=None, os_name=None):
+    """Flash the Windows taskbar button without stealing focus. No-op off Windows."""
+    os_name = os.name if os_name is None else os_name
+    if os_name != 'nt':
+        return False
+    try:
+        if window.state() == 'withdrawn':
+            return False
+    except (AttributeError, tk.TclError):
+        pass
+    try:
+        if api is None:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            user32.FlashWindowEx.argtypes = [ctypes.POINTER(FLASHWINFO)]
+            user32.FlashWindowEx.restype = wintypes.BOOL
+            user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user32.GetAncestor.restype = wintypes.HWND
+        else:
+            user32 = api
+        hwnd = _window_hwnd(window, user32)
+        if not hwnd:
+            return False
+        info = FLASHWINFO()
+        info.cbSize = ctypes.sizeof(FLASHWINFO)
+        info.hwnd = hwnd
+        info.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG
+        info.uCount = 0
+        info.dwTimeout = 0
+        user32.FlashWindowEx(ctypes.byref(info))
+        return True
+    except (AttributeError, OSError, ValueError, TypeError):
+        return False

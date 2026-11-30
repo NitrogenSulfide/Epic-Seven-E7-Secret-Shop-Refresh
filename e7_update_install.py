@@ -519,6 +519,19 @@ def handover_started(data_folder, token):
     return bool(record and secrets.compare_digest(record['token'], token) and record.get('started') is True)
 
 
+def is_pending_handover(data_folder, token, project_folder):
+    """True when token names an unacknowledged update handover targeting project_folder."""
+    if not token or data_folder is None:
+        return False
+    record = read_handover(data_folder)
+    if record is None or record.get('started') is True or not secrets.compare_digest(record['token'], token):
+        return False
+    try:
+        return Path(record.get('to_folder', '')).resolve() == Path(project_folder).resolve()
+    except (OSError, ValueError):
+        return False
+
+
 def _write_json(path, record, attempts=20, pause=0.05):
     temp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
     try:

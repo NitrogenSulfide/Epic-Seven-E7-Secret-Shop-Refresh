@@ -390,6 +390,7 @@
   "startup.cli_engine_dir": "pasta da engine ADB instalada",
   "startup.cli_verification_report": "salva o resultado da verificação offline em JSON",
   "startup.cli_verify": "verifica o pacote e o suporte a imagens offline, sem abrir a interface nem usar ADB",
+  "startup.cli_wait_for_instance": "aguarda brevemente o encerramento de uma cópia anterior do aplicativo",
   "startup.elevation_cancelled": "Solicitação de administrador cancelada. Nenhum comando de mouse foi enviado.",
   "startup.elevation_confirm": "Reiniciar como administrador agora? O aplicativo vai salvar suas configurações, e o Windows pedirá permissão. Ao reabrir, selecione a janela do jogo e clique em Iniciar sessão. A sessão não começa sozinha.",
   "startup.elevation_failed": "{error} Feche o aplicativo e use Executar como administrador para tentar novamente. Nenhum comando de mouse foi enviado.",
@@ -496,5 +497,9 @@
   "engine.value.what.refresh": "atualização",
   "engine.value.what.covenant_bookmark_purchase": "compra de Bookmarks",
   "engine.value.what.mystic_medal_purchase": "compra de Mystics",
-  "engine.value.what.friendship_points_purchase": "compra de Pontos de amizade"
+  "engine.value.what.friendship_points_purchase": "compra de Pontos de amizade",
+  "crash.title": "Erro inesperado",
+  "crash.heading": "Algo deu errado",
+  "crash.message": "O aplicativo encontrou um erro inesperado e salvou um log de falha anonimizado em:\n{path}\n\nVocê pode copiar abaixo um relatório pronto para colar no GitHub ou Reddit.",
+  "crash.message_no_file": "O aplicativo encontrou um erro inesperado (não foi possível salvar o log de falha).\n\nVocê pode copiar abaixo um relatório pronto para colar no GitHub ou Reddit."
 }

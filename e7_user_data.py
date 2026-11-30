@@ -38,6 +38,7 @@ ENVIRONMENT_VARIABLE = 'E7_DATA_DIR'
 MIGRATED_ITEMS = ('ADBconfig.ini', 'ShopRefreshGUI.ini', 'ShopRefreshHistory')
 MARKER = 'migrated-from-runtime.json'
 BACKUP_FOLDER = 'legacy-backup'
+INSTANCE_LOCK_FILE = '.instance.lock'
 
 
 class MigrationError(OSError):
@@ -224,7 +225,8 @@ def _user_files(folder):
     """Names in a settings folder other than the bookkeeping marker (empty if it does not exist)."""
     try:
         return sorted(path.name for path in Path(folder).iterdir()
-                      if path.name != MARKER and not path.name.startswith('.write-test-'))
+                      if path.name not in (MARKER, INSTANCE_LOCK_FILE)
+                      and not path.name.startswith('.write-test-'))
     except FileNotFoundError:
         return []
 
@@ -526,7 +528,7 @@ def _fingerprint(folder):
             return
         for path in children:
             relative = path.relative_to(folder)
-            if relative.parts[0] == MARKER or relative.parts[0].startswith('.write-test-'):
+            if relative.parts[0] in (MARKER, INSTANCE_LOCK_FILE) or relative.parts[0].startswith('.write-test-'):
                 continue
             if _is_link(path):  # recorded, never followed
                 result.append((relative.as_posix(), 'link', 0, 0))

@@ -810,14 +810,14 @@ class GuiTests(unittest.TestCase):
         self.gui_config.write_text('[GUI]\ncontrol_mode = ADB\ndevice = localhost:5555\n', encoding='utf-8')
         self.assets = self.root / 'assets'
         self.assets.mkdir()
-        for name in ('start.wav', 'end.wav','friendship-points-heart.png'):
+        for name in ('start.wav', 'end.wav', 'attention.wav', 'friendship-points-heart.png'):
             shutil.copyfile(PACKAGED_ASSETS / name, self.assets / name)
         self.history = self.root / "history.csv"
         def connected(app, settings):
             app._checking_connection = True
             app._complete_connection_check(app._connection_check_id, settings,
                 gui.ConnectionCheck((settings.device,), '', '', True))
-        self.patches = [patch.object(gui, "APP_DIR", self.root), patch.object(gui, "CONFIG_FILE", self.config), patch.object(gui, "GUI_CONFIG_FILE", self.gui_config), patch.object(gui, "ASSET_DIR", self.assets), patch.object(gui, "HISTORY_FILE", self.history), patch.object(gui, "ENGINE_EXE", self.fake), patch.object(gui.RefreshGui, "refresh_devices", lambda _: None), patch.object(gui.RefreshGui, '_start_connection_check', connected), patch("winsound.PlaySound"), patch.object(gui,"release_native_button"),
+        self.patches = [patch.object(gui, "APP_DIR", self.root), patch.object(gui, "CONFIG_FILE", self.config), patch.object(gui, "GUI_CONFIG_FILE", self.gui_config), patch.object(gui, "ASSET_DIR", self.assets), patch.object(gui, "HISTORY_FILE", self.history), patch.object(gui, "ENGINE_EXE", self.fake), patch.object(gui.RefreshGui, "refresh_devices", lambda _: None), patch.object(gui.RefreshGui, '_start_connection_check', connected), patch("winsound.PlaySound"), patch.object(gui.window_state, "flash_taskbar", return_value=False), patch.object(gui,"release_native_button"),
             # These tests cover the Windows ADB/Mouse GUI on every platform.
             patch.object(gui, "CONTROL_MODES", ("ADB", "Mouse")), patch.object(gui, "DEFAULT_CONTROL_MODE", "Mouse")]
         for p in self.patches:
@@ -826,6 +826,7 @@ class GuiTests(unittest.TestCase):
         self.credits_auto_patch.start()
         import winsound
         self.sound_mock = winsound.PlaySound
+        self.flash_mock = gui.window_state.flash_taskbar
         self.app = gui.RefreshGui()
         self.app.withdraw()
 
@@ -1609,7 +1610,9 @@ class GuiTests(unittest.TestCase):
         self.pump_until(lambda: self.app.status.get() == "Needs attention")
         self.assertEqual(self.app.process.returncode, 7)
         self.assertIn("Traceback", self.app.raw_output)
-        self.sound_mock.assert_not_called()
+        self.sound_mock.assert_called_once()
+        self.assertEqual(Path(self.sound_mock.call_args.args[0]).name, "attention.wav")
+        self.flash_mock.assert_called_once_with(self.app)
 
     def test_stop_key_gets_stopped_status_and_one_sound(self):
         self.fake.write_text(FAKE.replace('print("100% Cove: 1 Myst: 1", flush=True)', 'print("Shop refresh terminated!", flush=True)'))
