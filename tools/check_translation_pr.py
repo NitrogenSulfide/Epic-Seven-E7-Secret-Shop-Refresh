@@ -49,7 +49,7 @@ GUI_FILES = {
     'e7_shop_refresh_gui.py', 'e7_about.py', 'e7_appearance.py', 'e7_connection.py',
     'e7_setup.py', 'e7_tracker.py', 'e7_report.py', 'e7_session_estimate.py',
     'e7_elevation.py', 'e7_links.py', 'e7_process.py', 'e7_window_preview.py',
-    'e7_import_dialog.py',
+    'e7_import_dialog.py', 'e7_crash.py', 'e7_single_instance.py', 'e7_window_state.py',
 }
 NEW_CODE_FILES = {'e7_i18n.py'}
 LOCALE_DIR = 'locales/'

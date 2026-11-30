@@ -6,9 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import os
 import unittest
 from unittest.mock import patch
 
+# main() takes the single-instance mutex; use a private name so a running
+# Live copy is never found (and never brought to the front) by tests.
+os.environ.setdefault('E7GUI_INSTANCE_NAME', f'E7GUITests-{os.getpid()}')
 import e7_shop_refresh_gui as gui
 
 

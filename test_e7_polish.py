@@ -25,6 +25,9 @@ if os.name != 'nt' and 'winsound' not in sys.modules:
     import e7_sound
     sys.modules['winsound'] = e7_sound
 
+# main() takes the single-instance mutex; use a private name so a running
+# Live copy is never found (and never brought to the front) by tests.
+os.environ.setdefault('E7GUI_INSTANCE_NAME', f'E7GUITests-{os.getpid()}')
 import e7_crash
 import e7_elevation
 import e7_report
@@ -33,6 +36,9 @@ import e7_single_instance as si
 import e7_update_install as ui
 import e7_user_data
 import e7_window_state as ws
+
+# NeedsAttentionAlertTests patches ws.flash_taskbar; keep the real one.
+REAL_FLASH_TASKBAR = ws.flash_taskbar
 
 PACKAGED_ASSETS = gui.ASSET_DIR
 
@@ -236,24 +242,34 @@ class NeedsAttentionAlertTests(unittest.TestCase):
     def test_flash_taskbar_uses_tray_timernofg_on_windows_and_noops_on_linux_or_withdrawn(self):
         fake_win = SimpleNamespace(wm_frame=lambda: '0x1234', state=lambda: 'normal')
         api = FakeFlashUser32()
-        self.assertTrue(ws.flash_taskbar(fake_win, api=api, os_name='nt'))
+        self.assertTrue(REAL_FLASH_TASKBAR(fake_win, api=api, os_name='nt'))
         self.assertEqual(
             api.flashes,
             [(ctypes.sizeof(ws.FLASHWINFO), 0x1234, ws.FLASHW_TRAY | ws.FLASHW_TIMERNOFG, 0, 0)],
         )
         # Never flashes on Linux.
         linux_api = FakeFlashUser32()
-        self.assertFalse(ws.flash_taskbar(fake_win, api=linux_api, os_name='posix'))
+        self.assertFalse(REAL_FLASH_TASKBAR(fake_win, api=linux_api, os_name='posix'))
         self.assertEqual(linux_api.flashes, [])
         # Never flashes a withdrawn (hidden) window.
         hidden = SimpleNamespace(wm_frame=lambda: '0x1234', state=lambda: 'withdrawn')
         hidden_api = FakeFlashUser32()
-        self.assertFalse(ws.flash_taskbar(hidden, api=hidden_api, os_name='nt'))
+        self.assertFalse(REAL_FLASH_TASKBAR(hidden, api=hidden_api, os_name='nt'))
         self.assertEqual(hidden_api.flashes, [])
 
 
 class WindowStateTests(unittest.TestCase):
     """F2: geometry parsing, monitor bounds validation, persistence, and compact-bar guard."""
+
+    def test_fit_geometry_shrinks_a_window_saved_on_a_bigger_screen(self):
+        work = (0, 0, 1920, 1040)
+        self.assertEqual(ws.fit_geometry('3000x2000+100+50', fallback_work_area=work, os_name='posix'),
+                         '1920x1040+0+0')
+        self.assertEqual(ws.fit_geometry('800x600+1500+900', fallback_work_area=work, os_name='posix'),
+                         '800x600+1120+440')
+        self.assertEqual(ws.fit_geometry('800x600+100+50', fallback_work_area=work, os_name='posix'),
+                         '800x600+100+50')
+        self.assertEqual(ws.fit_geometry('bad', fallback_work_area=work, os_name='posix'), 'bad')
 
     def test_parse_geometry_accepts_positive_and_negative_coords_and_rejects_bad(self):
         self.assertEqual(ws.parse_geometry('1400x900+120+80'), (1400, 900, 120, 80))
@@ -462,6 +478,28 @@ class CrashHandlerTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 handler.handle_tk_exception(SystemExit, SystemExit(0), None)
 
+    def test_repeated_errors_while_dialog_open_write_only_a_few_logs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            logs_dir = Path(temporary) / 'logs'
+            opened = []
+            handler = e7_crash.CrashHandler(
+                version='0.2.11', logs_folders=logs_dir, app=None,
+                dialog_factory=lambda report, path, on_close, blocking: opened.append(on_close),
+            )
+            for _ in range(20):
+                try:
+                    raise ValueError('every Configure')
+                except ValueError as error:
+                    handler.handle_exception(type(error), error, error.__traceback__)
+            self.assertEqual(len(opened), 1)
+            self.assertEqual(len(list(logs_dir.glob('crash-*.log'))), 1 + e7_crash.MAX_LOGS_WHILE_OPEN)
+            opened[0]()  # dialog closed: the next error is logged again
+            try:
+                raise ValueError('after close')
+            except ValueError as error:
+                handler.handle_exception(type(error), error, error.__traceback__)
+            self.assertEqual(len(opened), 2)
+
     def test_sys_and_threading_hooks_install_restore_and_schedule_on_main_thread(self):
         with tempfile.TemporaryDirectory() as temporary:
             logs_dir = Path(temporary) / 'logs'
@@ -486,8 +524,10 @@ class CrashHandlerTests(unittest.TestCase):
 
                 # KeyboardInterrupt delegates to previous hook without writing a crash log.
                 delegated = []
+                real_prev = handler._prev_sys_hook
                 handler._prev_sys_hook = lambda *args: delegated.append(args[0])
                 sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None)
+                handler._prev_sys_hook = real_prev
                 self.assertEqual(delegated, [KeyboardInterrupt])
                 self.assertEqual(list(logs_dir.glob('crash-*.log')), [])
 
@@ -592,6 +632,10 @@ class SingleInstanceTests(unittest.TestCase):
     """F5: Windows mutex & focus (mocked), Linux fcntl lockfile, and restart/handover exceptions."""
 
     def test_windows_mutex_acquire_conflict_access_denied_wait_and_release(self):
+        # The real default name: drop this module's private test name for the check.
+        saved = os.environ.pop(si.NAME_ENV_VAR, None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, si.NAME_ENV_VAR, saved)
         # Clean acquire and release.
         k32 = FakeKernel32Mutex([(42, 0)])
         guard = si.SingleInstance(os_name='nt', kernel32=k32, last_error=k32.get_last_error)

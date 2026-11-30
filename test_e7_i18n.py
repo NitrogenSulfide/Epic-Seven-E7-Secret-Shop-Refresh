@@ -6,11 +6,15 @@ from collections import Counter
 from string import Formatter
 import tempfile
 from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+# main() takes the single-instance mutex; use a private name so a running
+# Live copy is never found (and never brought to the front) by tests.
+os.environ.setdefault('E7GUI_INSTANCE_NAME', f'E7GUITests-{os.getpid()}')
 import e7_history
 import e7_i18n
 from e7_i18n import t

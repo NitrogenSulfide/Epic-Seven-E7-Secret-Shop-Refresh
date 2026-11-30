@@ -128,6 +128,27 @@ def is_geometry_visible(geometry, *, min_size=(1, 1), fallback_work_area=None, a
     return rect_overlaps_work_area(rect, work_area)
 
 
+def fit_geometry(geometry, *, fallback_work_area=None, api=None, os_name=None):
+    """Shrink and shift geometry so it fits its monitor's work area (saved on a bigger screen)."""
+    parsed = parse_geometry(geometry)
+    if parsed is None:
+        return geometry
+    width, height, x, y = parsed
+    os_name = os.name if os_name is None else os_name
+    work_area = None
+    if os_name == 'nt':
+        work_area = monitor_work_area_for_rect((x, y, x + width, y + height), api=api, os_name='nt')
+    if work_area is None:
+        work_area = fallback_work_area
+    if work_area is None:
+        return geometry
+    wl, wt, wr, wb = work_area
+    width, height = min(width, wr - wl), min(height, wb - wt)
+    x = min(max(x, wl), wr - width)
+    y = min(max(y, wt), wb - height)
+    return f'{width}x{height}+{x}+{y}'
+
+
 def is_window_maximized(window):
     """True when window is maximized on Windows ('zoomed') or X11 (-zoomed)."""
     try:
@@ -135,6 +156,8 @@ def is_window_maximized(window):
             return True
     except (AttributeError, tk.TclError):
         pass
+    if os.name == 'nt':
+        return False  # Windows reports maximized only as state 'zoomed'; skip the X11 query
     try:
         return bool(window.attributes('-zoomed'))
     except (AttributeError, tk.TclError):

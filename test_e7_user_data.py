@@ -13,6 +13,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+# main() takes the single-instance mutex; use a private name so a running
+# Live copy is never found (and never brought to the front) by tests.
+os.environ.setdefault('E7GUI_INSTANCE_NAME', f'E7GUITests-{os.getpid()}')
 import e7_user_data as data
 from e7_user_data import prepare_data_directory, MARKER, BACKUP_FOLDER
 

@@ -13,6 +13,9 @@ from e7_i18n import t
 from e7_report import MAX_CHARS, anonymize, build_crash_report
 from e7_titlebar import use_dark_title_bar
 
+# Extra crash logs written while a crash dialog is already open.
+MAX_LOGS_WHILE_OPEN = 3
+
 
 def is_control_exception(exc_type, exc_value):
     """True for KeyboardInterrupt and SystemExit, which must never be swallowed."""
@@ -155,6 +158,7 @@ class CrashHandler:
         self._main_thread_id = threading.get_ident() if main_thread_id is None else main_thread_id
         self._lock = threading.Lock()
         self._dialog_open = False
+        self._logs_while_open = 0
         self._local = threading.local()
         self._installed = False
         self._prev_sys_hook = None
@@ -229,12 +233,15 @@ class CrashHandler:
         if app is None:
             return '', '', ''
         mode = state = log = ''
+        # Tk variables are read only on the main thread: from a worker the call is
+        # handed to the main thread and would hang if that thread is blocked.
+        on_main = threading.get_ident() == self._main_thread_id
         try:
-            mode = app.control_mode.get() if hasattr(app, 'control_mode') else ''
+            mode = app.control_mode.get() if on_main and hasattr(app, 'control_mode') else ''
         except Exception:
             pass
         try:
-            state = app.status.get() if hasattr(app, 'status') else ''
+            state = app.status.get() if on_main and hasattr(app, 'status') else ''
         except Exception:
             pass
         try:
@@ -249,6 +256,13 @@ class CrashHandler:
             return None
         if getattr(self._local, 'busy', False):
             return None
+        with self._lock:
+            # A handler failing on every Configure/Motion event must not write
+            # hundreds of logs while the first report is still on screen.
+            if self._dialog_open and not fatal:
+                self._logs_while_open += 1
+                if self._logs_while_open > MAX_LOGS_WHILE_OPEN:
+                    return None
         self._local.busy = True
         try:
             if fatal and self.on_fatal_cleanup is not None:
@@ -291,6 +305,7 @@ class CrashHandler:
     def _release_dialog(self):
         with self._lock:
             self._dialog_open = False
+            self._logs_while_open = 0
 
     def _open_dialog(self, report, log_path, *, blocking=False):
         if self.dialog_factory is not None:

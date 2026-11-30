@@ -190,6 +190,7 @@ class Scenery:
         self.render_calls = 0
         self.checkbox_theme = None
         self.pending_since = 0.0
+        self.job_immediate = False
         self._corner_cache = {}
         self.layer_image = None
         self.backdrop_key = None
@@ -322,11 +323,14 @@ class Scenery:
         # A long continuous drag still refreshes every SCENERY_MAX_WAIT_MS.
         now = time.monotonic()
         if self.job is not None:
-            if event is None or now - self.pending_since >= SCENERY_MAX_WAIT_MS/1000:
+            if self.job_immediate:
+                return  # an immediate render is already queued
+            if event is not None and now - self.pending_since >= SCENERY_MAX_WAIT_MS/1000:
                 return  # the pending render runs soon enough
-            self.root.after_cancel(self.job)
+            self.root.after_cancel(self.job)  # re-arm, or expedite for a direct request
         else:
             self.pending_since = now
+        self.job_immediate = event is None
         self.job = self.root.after(SCENERY_SETTLE_MS if event is not None else 0, self.render)
 
     def render(self):
@@ -345,11 +349,16 @@ class Scenery:
         # pinned to the window's top-left corner. Resizing then only reveals
         # more or less of it, so widgets that did not move keep their crops
         # and the full-window layer is never rewritten while dragging an edge.
-        backdrop_key = (max(width, self.root.winfo_screenwidth()), max(height, self.root.winfo_screenheight()), dark)
+        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        # Past the screen size (a larger second monitor), grow in quarter-screen
+        # steps so dragging an edge there does not re-fit the art every pixel.
+        def cover(size, screen):
+            return size if size <= screen else screen + -(-(size - screen) // (screen // 4 or 1)) * (screen // 4 or 1)
+        backdrop_key = (cover(width, screen_w), cover(height, screen_h), dark)
+        if self.backdrop_key is not None and backdrop_key[2] == self.backdrop_key[2]:
+            # Never shrink: a smaller window just shows less of the same art.
+            backdrop_key = (max(backdrop_key[0], self.backdrop_key[0]), max(backdrop_key[1], self.backdrop_key[1]), dark)
         if backdrop_key != self.backdrop_key:
-            if self.backdrop_key is not None and backdrop_key[2] == self.backdrop_key[2]:
-                # Grow in screen-sized steps, not per pixel, past the screen size.
-                backdrop_key = (max(backdrop_key[0], self.backdrop_key[0]), max(backdrop_key[1], self.backdrop_key[1]), dark)
             # Tint is already composed; soft background artwork needs no sharp
             # Lanczos resampling.
             self.backdrop = ImageOps.fit(self.sources[dark], backdrop_key[:2], Image.Resampling.BILINEAR)

@@ -14,6 +14,8 @@ MUTEX_NAME = 'Local\\E7SecretShopRefreshGUI'
 LOCK_FILENAME = '.instance.lock'
 WAIT_ENV_VAR = 'E7_WAIT_INSTANCE'
 DEFAULT_WAIT_SECONDS = 10.0
+# Tests set this to a private name so main() never meets (or focuses) a real copy.
+NAME_ENV_VAR = 'E7GUI_INSTANCE_NAME'
 POLL_INTERVAL_SECONDS = 0.1
 
 ERROR_ALREADY_EXISTS = 183
@@ -60,9 +62,9 @@ def _candidate_titles(titles=()):
 class SingleInstance:
     """Prevent two GUI copies from running at once and bring an existing window forward."""
 
-    def __init__(self, *, mutex_name=MUTEX_NAME, lock_dir=None, os_name=None,
+    def __init__(self, *, mutex_name=None, lock_dir=None, os_name=None,
                  kernel32=None, user32=None, last_error=None, sleep=None, clock=None):
-        self.mutex_name = mutex_name
+        self.mutex_name = mutex_name or os.environ.get(NAME_ENV_VAR) or MUTEX_NAME
         self.lock_dir = Path(lock_dir) if lock_dir is not None else None
         self.os_name = os.name if os_name is None else os_name
         self._kernel32 = kernel32

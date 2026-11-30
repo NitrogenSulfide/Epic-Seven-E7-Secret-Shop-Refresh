@@ -789,7 +789,7 @@ class RefreshGui(tk.Tk):
         work_area = (left, top, left + screen_width, top + screen_height)
         if saved_geometry and window_state.is_geometry_visible(
                 saved_geometry, min_size=(min_w, min_h), fallback_work_area=work_area):
-            self.geometry(saved_geometry)
+            self.geometry(window_state.fit_geometry(saved_geometry, fallback_work_area=work_area))
             if saved_maximized:
                 window_state.set_window_maximized(self, True)
         else:
@@ -962,7 +962,8 @@ class RefreshGui(tk.Tk):
     def _reacquire_instance_guard(self):
         guard = getattr(self, '_instance_guard', None)
         if guard is not None and not guard.acquired:
-            guard.acquire(wait_seconds=0.0)
+            # A copy just stopped with taskkill may still hold the mutex for a moment.
+            guard.acquire(wait_seconds=2.0)
 
     def _poll_deferred_instance_guard(self, attempts=40):
         guard = getattr(self, '_instance_guard', None)
@@ -2344,7 +2345,10 @@ class RefreshGui(tk.Tk):
             self.sound_covenant.set(parser.getboolean('GUI', 'sound_covenant', fallback=True))
             self.sound_mystic.set(parser.getboolean('GUI', 'sound_mystic', fallback=True))
             self._window_geometry = parser.get('GUI', 'window_geometry', raw=True, fallback='').strip()
-            self._window_maximized = parser.getboolean('GUI', 'window_maximized', fallback=False)
+            try:
+                self._window_maximized = parser.getboolean('GUI', 'window_maximized', fallback=False)
+            except ValueError:  # a hand-edited value must not skip the preferences after it
+                self._window_maximized = False
             # Before 0.2.7 "Sounds" off also silenced the callouts. Now they are
             # separate pills; keep an older all-quiet choice quiet, once.
             if not parser.getboolean('GUI', 'sound_callouts_separate', fallback=False) and not self.sound_enabled.get():
