@@ -138,6 +138,8 @@
   "diagnostics.initial_purchases": "Purchases · Covenant — · Mystic — · Friendship —",
   "diagnostics.log_clicks": "Log click coordinates and timing",
   "diagnostics.log_clicks_hint": "For the next session, in Mouse or ADB. Detailed local logs are size-limited. Calibration is separate.",
+  "diagnostics.tidy_old": "Delete diagnostics older than {days} days",
+  "diagnostics.tidy_old_hint": "At startup, removes old session logs and failure pictures beside the engine. The newest {count} of each kind are always kept. History is never touched.",
   "diagnostics.no_active_session": "No active session",
   "diagnostics.open_logs": "Open Logs Folder",
   "diagnostics.open_logs_error": "Could not open logs folder",

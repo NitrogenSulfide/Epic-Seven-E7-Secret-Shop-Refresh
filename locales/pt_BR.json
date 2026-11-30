@@ -138,6 +138,8 @@
   "diagnostics.initial_purchases": "Compras · Bookmarks — · Mystics — · Compras de amizade —",
   "diagnostics.log_clicks": "Registrar posições e intervalos dos cliques",
   "diagnostics.log_clicks_hint": "Vale para a próxima sessão em Mouse ou ADB. Os logs locais detalhados têm tamanho limitado. A calibração é independente.",
+  "diagnostics.tidy_old": "Apagar diagnósticos com mais de {days} dias",
+  "diagnostics.tidy_old_hint": "Ao iniciar, remove logs de sessão e imagens de falha antigos ao lado do motor. Os {count} mais recentes de cada tipo são sempre mantidos. O histórico nunca é alterado.",
   "diagnostics.no_active_session": "Nenhuma sessão ativa",
   "diagnostics.open_logs": "Abrir pasta de logs",
   "diagnostics.open_logs_error": "Não foi possível abrir a pasta de logs",

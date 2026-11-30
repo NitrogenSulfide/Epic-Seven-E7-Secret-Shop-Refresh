@@ -525,6 +525,7 @@ class PlainBackgroundTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+            stack.enter_context(patch.object(gui.system_theme, 'windows_prefers_dark', return_value=None))
             gui_config.write_text('[GUI]\ncontrol_mode = ADB\nplain_background = True\n', encoding='utf-8')
             app = gui.RefreshGui()
             app.withdraw()

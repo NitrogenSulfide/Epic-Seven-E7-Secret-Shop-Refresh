@@ -50,6 +50,7 @@ $mapping = [ordered]@{
     'e7_single_instance.py' = 'e7_single_instance.py'
     'e7_window_state.py' = 'e7_window_state.py'
     'e7_system_theme.py' = 'e7_system_theme.py'
+    'e7_retention.py' = 'e7_retention.py'
     'e7_setup.py' = 'e7_setup.py'
     'e7_connection.py' = 'e7_connection.py'
     'e7_windows_capture.py' = 'e7_windows_capture.py'

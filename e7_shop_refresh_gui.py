@@ -47,6 +47,7 @@ from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_D
                           has_user_data, ImportRefused, default_data_directory)
 import e7_window_state as window_state
 import e7_system_theme as system_theme
+import e7_retention as retention
 from e7_crash import CrashHandler
 from e7_single_instance import DEFAULT_WAIT_SECONDS, SingleInstance, WAIT_ENV_VAR
 
@@ -568,6 +569,7 @@ class RefreshGui(tk.Tk):
         self.compact_tracker = tk.BooleanVar(value=True)
         self.dark_mode = tk.BooleanVar(value=False)
         self.plain_background = tk.BooleanVar(value=False)
+        self.tidy_diagnostics = tk.BooleanVar(value=True)
         self.follow_system_theme = tk.BooleanVar(value=True)
         self._system_theme_job = None
         self.credits_seen = tk.BooleanVar(value=False)
@@ -678,8 +680,9 @@ class RefreshGui(tk.Tk):
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
         self.status.trace_add('write', lambda *_: self._update_compact_button())
         self.status.trace_add('write', lambda *_: self.status.get() != 'Paused' and self._clear_pointer_alert())
-        if self.follow_system_theme.get() and system_theme.windows_prefers_dark() is not None:
-            self.dark_mode.set(system_theme.windows_prefers_dark())
+        dark = system_theme.windows_prefers_dark() if self.follow_system_theme.get() else None
+        if dark is not None:
+            self.dark_mode.set(dark)
         self._apply_theme()
         self._update_home_ui_hint()
         self._load_icon()
@@ -697,6 +700,7 @@ class RefreshGui(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(100, self._drain_log_queue)
         self.after(300, self._maybe_show_credits)
+        self.after(5000, self._tidy_old_diagnostics)
         if os.name == 'nt':
             self._system_theme_job = self.after(system_theme.POLL_MS, self._poll_system_theme)
         self.after(10000, self._rescan_idle_devices)
@@ -2014,7 +2018,8 @@ class RefreshGui(tk.Tk):
         self.follow_theme_check = ttk.Checkbutton(advanced, text=t('settings.follow_system_theme'),
                                                   variable=self.follow_system_theme, style="Large.TCheckbutton",
                                                   command=self._change_follow_system_theme)
-        self.follow_theme_check.grid(row=10, column=0, sticky="w", pady=(0, dp(8)))
+        if os.name == 'nt':  # only Windows has the setting to follow
+            self.follow_theme_check.grid(row=10, column=0, sticky="w", pady=(0, dp(8)))
         self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
                                       self.import_settings_button])
         # Settings save themselves, so the dock holds only Start and Stop.
@@ -2232,6 +2237,13 @@ class RefreshGui(tk.Tk):
         self.trace_check.grid(row=0, column=0, columnspan=2, sticky='w')
         self.settings_widgets.append(self.trace_check)
         ThemeHint(self.trace_check, lambda: t('diagnostics.log_clicks_hint'))
+        self.tidy_check = ttk.Checkbutton(diagnostics_actions, text=t('diagnostics.tidy_old',
+                                          days=retention.KEEP_DAYS, count=retention.KEEP_NEWEST),
+                                          variable=self.tidy_diagnostics, command=self._save_tidy_preference,
+                                          style='Large.TCheckbutton')
+        self.tidy_check.grid(row=2, column=0, columnspan=3, sticky='w', pady=(dp(6), 0))
+        ThemeHint(self.tidy_check, lambda: t('diagnostics.tidy_old_hint', days=retention.KEEP_DAYS,
+                                             count=retention.KEEP_NEWEST))
         self.open_logs_button = ttk.Button(diagnostics_actions, text=t('diagnostics.open_logs'), command=self._open_logs_folder)
         self.open_logs_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
         ThemeHint(self.open_logs_button, lambda: t('diagnostics.open_logs_hint'))
@@ -2387,6 +2399,10 @@ class RefreshGui(tk.Tk):
                 self.plain_background.set(parser.getboolean('GUI', 'plain_background', fallback=False))
             except ValueError:
                 self.plain_background.set(False)
+            try:
+                self.tidy_diagnostics.set(parser.getboolean('GUI', 'tidy_diagnostics', fallback=True))
+            except ValueError:
+                self.tidy_diagnostics.set(True)
             self.credits_seen.set(parser.getboolean("GUI", "credits_seen", fallback=False))
             self.credits_on_startup.set(parser.getboolean("GUI", "show_credits_on_startup", fallback=False))
             self.check_updates.set(parser.getboolean('GUI', 'check_for_updates', fallback=True))
@@ -2512,6 +2528,7 @@ class RefreshGui(tk.Tk):
         parser['GUI']['settings_version'] = str(getattr(self, '_loaded_settings_version', 0) if pending else SETTINGS_VERSION)
         parser["GUI"]["dark_mode"] = str(self.dark_mode.get())
         parser['GUI']['plain_background'] = str(self.plain_background.get())
+        parser['GUI']['tidy_diagnostics'] = str(self.tidy_diagnostics.get())
         parser['GUI']['follow_system_theme'] = str(self.follow_system_theme.get())
         parser["GUI"]["credits_seen"] = str(self.credits_seen.get())
         parser["GUI"]["show_credits_on_startup"] = str(self.credits_on_startup.get())
@@ -2558,6 +2575,11 @@ class RefreshGui(tk.Tk):
         return True
 
     def _poll_system_theme(self):
+        if self._system_theme_job is not None:
+            try:  # a direct call must not start a second loop
+                self.tk.call('after', 'cancel', self._system_theme_job)
+            except tk.TclError:
+                pass
         self._system_theme_job = None
         try:
             if self._sync_system_theme():
@@ -2583,8 +2605,8 @@ class RefreshGui(tk.Tk):
         self._schedule_layout()
         try:
             self._write_sound_preference()
-        except (OSError, UnicodeError, configparser.Error):
-            pass
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self._append_log(f'Plain background preference save failed: {exc}\n')
 
     def _save_tracker_preference(self):
         try:
@@ -2600,6 +2622,28 @@ class RefreshGui(tk.Tk):
             self._append_log('Detailed input logging '+('enabled' if self.trace_input.get() else 'disabled')+' for the next session.\n')
         except (OSError, UnicodeError, configparser.Error) as exc:
             self._append_log(f'Logging preference could not be saved: {exc}\n')
+
+    def _save_tidy_preference(self):
+        try:
+            self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self._append_log(f'Diagnostics tidy preference could not be saved: {exc}\n')
+
+    def _tidy_old_diagnostics(self):
+        """Startup only: drop old session logs and failure pictures, never while a session runs."""
+        if not self.tidy_diagnostics.get():
+            return
+        if self._checking_connection or (self.process and self.process.poll() is None):
+            return
+        try:
+            removed, errors = retention.tidy_diagnostics(
+                APP_DIR, protect=(getattr(self, '_session_log_path', None),))
+        except OSError as exc:
+            removed, errors = 0, [str(exc)]
+        if removed:
+            self._append_log(f'Removed {removed} old diagnostics item(s) (older than {retention.KEEP_DAYS} days).\n')
+        for error in errors[:3]:
+            self._append_log(f'Could not remove old diagnostics: {error}\n')
 
     def _capture_stop_key(self, event):
         if self.stop_key_entry.instate(["disabled"]):
