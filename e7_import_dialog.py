@@ -9,10 +9,11 @@ returns the player's choice in `choice`:
 * None                      closed or cancelled (at startup the caller treats this as Start fresh)
 """
 import datetime
+from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
-from e7_user_data import describe_install
+from e7_user_data import default_data_directory, inspect_chosen_folder
 from e7_i18n import t
 
 LIST_WIDTH_LIMIT = 110  # characters; longer paths are cut in the middle, not the dialog widened
@@ -48,23 +49,31 @@ def describe(installs):
 
 
 class ImportDialog(tk.Toplevel):
-    def __init__(self, master, installs, *, startup=True, scale=None):
+    def __init__(self, master, installs, *, startup=True, scale=None, data_dir=None):
         super().__init__(master)
         self.installs = list(installs)
         self.choice = None
+        self.data_dir = Path(data_dir) if data_dir is not None else default_data_directory()
         ratio = self.winfo_fpixels('1i') / 96.0
         dp = scale or (lambda value: max(1, round(value * ratio)))
         self.withdraw()  # shown once laid out and centred: no flicker in a corner
         self.title(t('import_settings.title'))
         self.resizable(False, False)
+        bg = ttk.Style(self).lookup('TFrame', 'background')
+        if bg:
+            self.configure(bg=bg)
         if master.winfo_viewable():
             self.transient(master)
         body = ttk.Frame(self, padding=dp(18))
         body.grid(sticky='nsew')
         question, detail = describe(self.installs)
-        ttk.Label(body, text=question, wraplength=dp(540), font=('Segoe UI', 11, 'bold')).grid(
-            row=0, column=0, sticky='w')
-        ttk.Label(body, text=detail, wraplength=dp(540)).grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
+        self.question_label = ttk.Label(body, text=question, wraplength=dp(540), font=('Segoe UI', 11, 'bold'))
+        self.question_label.grid(row=0, column=0, sticky='w')
+        self.shared_note_label = ttk.Label(
+            body, text=t('import_settings.shared_note', folder=self.data_dir), wraplength=dp(540))
+        self.shared_note_label.grid(row=1, column=0, sticky='w', pady=(dp(8), 0))
+        self.detail_label = ttk.Label(body, text=detail, wraplength=dp(540), style='Muted.TLabel')
+        self.detail_label.grid(row=2, column=0, sticky='w', pady=(dp(6), 0))
         self.listbox = None
         if len(self.installs) > 1:
             lines = [
@@ -77,20 +86,30 @@ class ImportDialog(tk.Toplevel):
             for line in lines:
                 self.listbox.insert('end', line)
             self.listbox.selection_set(0)  # newest first
-            self.listbox.grid(row=2, column=0, sticky='ew', pady=(dp(10), 0))
+            self.listbox.grid(row=3, column=0, sticky='ew', pady=(dp(10), 0))
             self.listbox.bind('<Double-Button-1>', lambda _event: self._import())
+        self.feedback = tk.StringVar(self, '')
+        self.feedback_label = ttk.Label(body, textvariable=self.feedback, wraplength=dp(540),
+                                        font=('Segoe UI', 10, 'bold'))
+        self.feedback_label.grid(row=4, column=0, sticky='w', pady=(dp(10), 0))
+        self.feedback_label.grid_remove()
         buttons = ttk.Frame(body)
-        buttons.grid(row=3, column=0, sticky='e', pady=(dp(16), 0))
+        buttons.grid(row=5, column=0, sticky='e', pady=(dp(16), 0))
         column = 0
+        self.import_button = None
         if self.installs:
             self.import_button = ttk.Button(buttons, text=t('import_settings.import'), command=self._import, default='active')
             self.import_button.grid(row=0, column=column, padx=(0, dp(6)))
             column += 1
             self.bind('<Return>', self._on_return)
-        ttk.Button(buttons, text=t('import_settings.choose_another_folder'), command=self._choose).grid(
-            row=0, column=column, padx=(0, dp(6)))
-        closing = (t('import_settings.start_fresh'), self._fresh) if startup else (t('common.cancel'), self.destroy)
-        ttk.Button(buttons, text=closing[0], command=closing[1]).grid(row=0, column=column + 1)
+        self.choose_button = ttk.Button(buttons, text=t('import_settings.choose_another_folder'), command=self._choose)
+        self.choose_button.grid(row=0, column=column, padx=(0, dp(6)))
+        if startup:
+            closing = (t('import_settings.start_fresh'), self._fresh)
+        else:
+            closing = (t('common.cancel') if self.installs else t('common.close'), self.destroy)
+        self.close_button = ttk.Button(buttons, text=closing[0], command=closing[1])
+        self.close_button.grid(row=0, column=column + 1)
         self.bind('<Escape>', lambda _event: self.destroy())
         self.protocol('WM_DELETE_WINDOW', self.destroy)
         self.update_idletasks()
@@ -138,14 +157,20 @@ class ImportDialog(tk.Toplevel):
         self.choice = ('fresh', None)
         self.destroy()
 
+    def _show_feedback(self, message):
+        self.feedback.set(message)
+        self.feedback_label.grid()
+        self.update_idletasks()
+
     def _choose(self):
         folder = filedialog.askdirectory(parent=self, title=t('import_settings.choose_folder'), mustexist=True)
         if not folder:
             return
-        install = describe_install(folder, require_gui_settings=False)
-        if install is None:
-            messagebox.showwarning(t('import_settings.title'), t('import_settings.no_data_found', folder=folder),
-                                   parent=self)
+        kind, install = inspect_chosen_folder(folder, data_dir=self.data_dir)
+        if kind == 'older' and install is not None:
+            self.choice = ('import', install)
+            self.destroy()
             return
-        self.choice = ('import', install)
-        self.destroy()
+        message = (t('import_settings.already_shared') if kind == 'shared'
+                   else t('import_settings.not_an_older_copy'))
+        self._show_feedback(message)

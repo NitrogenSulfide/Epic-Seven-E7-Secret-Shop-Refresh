@@ -13,11 +13,11 @@ from e7_windows_capture import WindowsCapture, game_view
 
 PAUSE_LIMIT = 10
 MIN_PAUSE_LIMIT = 5
-MAX_PAUSE_LIMIT = 120
+MAX_PAUSE_LIMIT = 99
 
 
 def validate_pause_limit(value):
-    """Validate a pause timeout in whole seconds (5–120)."""
+    """Validate a pause timeout in whole seconds (5–99)."""
     if isinstance(value, bool):
         raise ValueError(f'Pause limit must be a whole number from {MIN_PAUSE_LIMIT} to {MAX_PAUSE_LIMIT} seconds.')
     if isinstance(value, int):

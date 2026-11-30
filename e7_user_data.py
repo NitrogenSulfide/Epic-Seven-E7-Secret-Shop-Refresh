@@ -324,6 +324,9 @@ def prepare_data_directory(legacy_folder, data_folder=None, *, environ=None, now
 # result and passes the player's choice back.
 
 INSTALL_MARKER = 'ShopRefreshGUI.ini'  # an older install is recognised by its GUI settings
+SHARED_SETTINGS_SINCE = (0, 2, 8)
+_APP_FILES = ('E7 Secret Shop Refresh.exe', 'e7_shop_refresh_gui.py')
+_ENGINE_FILES = ('E7ADBShopRefresh.exe', 'E7ADBShopRefresh.py')
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 # Symlinks and junctions are "name surrogates"; OneDrive's cloud placeholders are not, and are searched.
 IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -377,6 +380,64 @@ def describe_install(folder, *, require_gui_settings=True):
         if INSTALL_MARKER in items or (items and not require_gui_settings):
             return OlderInstall(release, runtime, items, _last_used(runtime, items))
     return None
+
+
+def _parse_version_tuple(text):
+    """Parse '0.2.8' or '0.2.11-rc1' into (0, 2, 8), or None if not a version."""
+    parts = text.strip().split('-', 1)[0].split('.')
+    if len(parts) < 3:
+        return None
+    try:
+        return tuple(int(part) for part in parts[:3])
+    except ValueError:
+        return None
+
+
+def _is_e7_copy(folder):
+    folder = Path(folder)
+    if any((folder / name).is_file() for name in _APP_FILES):
+        return True
+    runtime = folder / 'runtime'
+    if not _is_link(runtime) and runtime.is_dir():
+        return any((runtime / name).is_file() for name in _ENGINE_FILES)
+    return False
+
+
+def is_shared_settings_copy(folder):
+    """True when `folder` (a release folder or its runtime) is an E7 0.2.8+ copy using the shared folder."""
+    folder = Path(folder)
+    candidates = [folder]
+    if folder.name.lower() == 'runtime' and folder.parent != folder:
+        candidates.append(folder.parent)
+    for candidate in candidates:
+        try:
+            if (candidate / 'e7_user_data.py').is_file():
+                return True
+            if _is_e7_copy(candidate):
+                version_file = candidate / 'VERSION'
+                if version_file.is_file():
+                    parsed = _parse_version_tuple(version_file.read_text(encoding='utf-8-sig'))
+                    if parsed is not None and parsed >= SHARED_SETTINGS_SINCE:
+                        return True
+        except (OSError, UnicodeError):
+            continue
+    return False
+
+
+def inspect_chosen_folder(folder, *, data_dir=None):
+    """Classify a folder chosen in ImportDialog: ('older', OlderInstall), ('shared', None), or ('not_found', None)."""
+    folder = Path(folder)
+    if data_dir is not None:
+        real_folder = _resolved(folder)
+        real_data = _resolved(data_dir)
+        if real_folder == real_data or real_data in real_folder.parents:
+            return 'shared', None
+    install = describe_install(folder, require_gui_settings=False)
+    if install is not None:
+        return 'older', install
+    if is_shared_settings_copy(folder):
+        return 'shared', None
+    return 'not_found', None
 
 
 def _is_link(entry):

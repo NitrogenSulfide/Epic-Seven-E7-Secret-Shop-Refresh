@@ -29,7 +29,7 @@ from e7_history import (HistoryChangedError, delete_sessions, export_sessions,
                         read_sessions_indexed, started_sort_key)
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
-from e7_appearance import Scenery, ThemeHint, currency_icons, theme_icon, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon, star_icon
+from e7_appearance import Scenery, ThemeHint, currency_icons, avatar_icon, coffee_icon, github_icon, bug_icon, update_icon, star_icon
 from e7_links import REPOSITORY, PROFILE, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
@@ -178,8 +178,13 @@ def clamp_saved_amount(text, maximum):
     return str(min(int(digits), maximum))
 
 
+def validate_pause_limit_key(value):
+    """Key validator for the pause-timeout box: blank while editing, or 1–2 digits up to MAX_PAUSE_LIMIT."""
+    return whole_number_up_to(MAX_PAUSE_LIMIT)(value)
+
+
 def clamp_pause_limit(text, default=POINTER_PAUSE_LIMIT):
-    """Normalize a saved pause timeout (whole seconds, 5–120); garbage falls back to default."""
+    """Normalize a saved pause timeout (whole seconds, 5–99); garbage falls back to default."""
     text = str(text).strip()
     if not re.fullmatch(r'-?[0-9]+', text):
         return default
@@ -312,6 +317,34 @@ def _write_gui_preferences(path, parser):
     with temp.open('w', encoding='utf-8') as stream:
         parser.write(stream)
     temp.replace(path)
+
+
+THEME_MODES = ('system', 'light', 'dark')
+
+
+def read_theme_preference(parser):
+    """Return (theme_mode, fallback_dark) from GUI preferences, migrating legacy keys."""
+    try:
+        saved_dark = parser.getboolean('GUI', 'dark_mode', fallback=False)
+    except ValueError:
+        saved_dark = False
+    raw_theme = parser.get('GUI', 'theme', raw=True, fallback='').strip().lower()
+    if raw_theme in THEME_MODES:
+        return raw_theme, saved_dark
+    has_follow = parser.has_option('GUI', 'follow_system_theme')
+    has_dark = parser.has_option('GUI', 'dark_mode')
+    if not has_follow and not has_dark:
+        return 'system', saved_dark
+    if has_follow:
+        try:
+            if parser.getboolean('GUI', 'follow_system_theme'):
+                return 'system', saved_dark
+        except ValueError:
+            if not has_dark:
+                return 'system', saved_dark
+    if has_dark:
+        return ('dark' if saved_dark else 'light'), saved_dark
+    return 'light', False
 
 
 def load_language(path):
@@ -466,7 +499,7 @@ def offer_older_settings(data_dir):
         except tk.TclError:
             pass
         from e7_import_dialog import ImportDialog
-        dialog = ImportDialog(root, older_installs(data_dir), startup=True)
+        dialog = ImportDialog(root, older_installs(data_dir), startup=True, data_dir=data_dir)
         root.wait_window(dialog)
         choice = dialog.choice
     except tk.TclError as error:
@@ -618,10 +651,10 @@ class RefreshGui(tk.Tk):
         self._purchase_counts = {}
         self._purchase_sound_free_at = 0.0
         self.compact_tracker = tk.BooleanVar(value=True)
+        self.theme_mode = tk.StringVar(value='system')
         self.dark_mode = tk.BooleanVar(value=False)
         self.plain_background = tk.BooleanVar(value=False)
         self.tidy_diagnostics = tk.BooleanVar(value=True)
-        self.follow_system_theme = tk.BooleanVar(value=True)
         self._system_theme_job = None
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
@@ -740,9 +773,7 @@ class RefreshGui(tk.Tk):
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
         self.status.trace_add('write', lambda *_: self._update_compact_button())
         self.status.trace_add('write', lambda *_: self.status.get() != 'Paused' and self._clear_pointer_alert())
-        dark = system_theme.windows_prefers_dark() if self.follow_system_theme.get() else None
-        if dark is not None:
-            self.dark_mode.set(dark)
+        self._apply_theme_mode_state()
         self._apply_theme()
         self._update_home_ui_hint()
         self._load_icon()
@@ -1226,9 +1257,23 @@ class RefreshGui(tk.Tk):
             self.option_add('*TCombobox*Listbox.' + option, color)
         self._build_checkbox_style(style)
         style.configure('Large.TCheckbutton', background=bg, foreground=fg)
-        target = t('theme.switch_light') if dark else t('theme.switch_dark')
-        self.theme_image = theme_icon(self, self._dp(25), dark)
-        self.theme_button.configure(text=target if self.theme_image else ('☀' if dark else '☾'), image=self.theme_image or '', compound='none')
+        style.configure('Tile.ThemeSwitch.TFrame', background=border)
+        segment_layout = [('Toolbutton.border', {'sticky': 'nswe', 'children': [
+            ('Toolbutton.focus', {'sticky': 'nswe', 'children': [
+                ('Toolbutton.padding', {'sticky': 'nswe', 'children': [
+                    ('Toolbutton.label', {'sticky': 'nswe'})]})]})]})]
+        style.layout('ThemeSegment.TRadiobutton', segment_layout)
+        style.configure('ThemeSegment.TRadiobutton', background=field, foreground=fg,
+                        bordercolor=field, lightcolor=field, darkcolor=field,
+                        borderwidth=0, relief='flat', padding=(self._dp(6), self._dp(6)),
+                        anchor='center', font=self.theme_segment_font,
+                        focuscolor='#60a5fa' if dark else '#1d4ed8')
+        style.map('ThemeSegment.TRadiobutton',
+                  background=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
+                  bordercolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
+                  lightcolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
+                  darkcolor=[('selected', 'active', '#1d4ed8'), ('selected', '#2563eb'), ('active', active)],
+                  foreground=[('selected', '#ffffff'), ('disabled', muted)])
         self.star_image = star_icon(self, self._dp(18), dark)
         self.star_button.configure(image=self.star_image or '',
                                    text=t('app.star') if self.star_image else f'★ {t("app.star")}')
@@ -1253,7 +1298,7 @@ class RefreshGui(tk.Tk):
                 directory=APP_DIR), parent=self)
             return
         from e7_import_dialog import ImportDialog
-        dialog = ImportDialog(self, older_installs(), startup=False, scale=self._dp)
+        dialog = ImportDialog(self, older_installs(), startup=False, scale=self._dp, data_dir=DATA_DIR)
         self.wait_window(dialog)
         if dialog.choice is None:
             return
@@ -1609,9 +1654,27 @@ class RefreshGui(tk.Tk):
         else:
             self._show_update_result(None)
 
-    def _toggle_dark_mode(self):
-        self.dark_mode.set(not self.dark_mode.get())
-        self.follow_system_theme.set(False)  # the button is an explicit choice
+    def _apply_theme_mode_state(self, *, fallback_dark=None):
+        mode = self.theme_mode.get()
+        if mode == 'dark':
+            self.dark_mode.set(True)
+        elif mode == 'light':
+            self.dark_mode.set(False)
+        else:
+            dark = system_theme.windows_prefers_dark()
+            if dark is not None:
+                self.dark_mode.set(dark)
+            elif fallback_dark is not None:
+                self.dark_mode.set(bool(fallback_dark))
+
+    def _select_theme_mode(self, mode=None):
+        if mode is not None:
+            if mode not in THEME_MODES:
+                return
+            self.theme_mode.set(mode)
+        elif self.theme_mode.get() not in THEME_MODES:
+            return
+        self._apply_theme_mode_state()
         self._apply_theme()
         try:
             self._write_sound_preference()
@@ -1920,9 +1983,26 @@ class RefreshGui(tk.Tk):
         for code, name in LANGUAGES.items():
             self.language_menu.add_radiobutton(label=name, value=code, variable=self.language_choice,
                                                command=lambda code=code: self._choose_language(code))
-        self.theme_button = ttk.Button(header_actions, command=self._toggle_dark_mode, width=3, padding=dp(8), cursor='hand2', takefocus=True)
-        self.theme_button.pack(side='left')
-        self.theme_hint = ThemeHint(self.theme_button, lambda: t('theme.switch_light') if self.dark_mode.get() else t('theme.switch_dark'))
+        self.theme_segment_font = tkfont.Font(self, family='Segoe UI', size=10)
+        self.theme_switch = ttk.Frame(header_actions, style='Tile.ThemeSwitch.TFrame', padding=dp(1))
+        self.theme_switch.pack(side='left')
+        self.theme_buttons = {}
+        self.theme_hints = {}
+        for index, (mode, label_key, hint_key) in enumerate((
+            ('system', 'theme.system', 'theme.system_hint'),
+            ('light', 'theme.light', 'theme.light_hint'),
+            ('dark', 'theme.dark', 'theme.dark_hint'),
+        )):
+            button = ttk.Radiobutton(
+                self.theme_switch, text=t(label_key), value=mode, variable=self.theme_mode,
+                command=lambda mode=mode: self._select_theme_mode(mode),
+                style='ThemeSegment.TRadiobutton', cursor='hand2', takefocus=True,
+            )
+            button.bind('<Return>', lambda _event, b=button: b.invoke())
+            button.bind('<KP_Enter>', lambda _event, b=button: b.invoke())
+            button.grid(row=0, column=index, sticky='ns', padx=(0 if index == 0 else dp(1), 0))
+            self.theme_buttons[mode] = button
+            self.theme_hints[mode] = ThemeHint(button, lambda key=hint_key: t(key))
         self.body_frame = body = ttk.Frame(self, padding=(dp(24), 0, dp(24), dp(20)))
         body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
@@ -2083,18 +2163,14 @@ class RefreshGui(tk.Tk):
         self.plain_background_check.grid(row=8, column=0, sticky="w")
         ttk.Label(advanced, text=t('settings.plain_background_hint'), style="Muted.TLabel",
                   wraplength=dp(350)).grid(row=9, column=0, sticky="w", pady=(0, dp(8)))
-        self.follow_theme_check = ttk.Checkbutton(advanced, text=t('settings.follow_system_theme'),
-                                                  variable=self.follow_system_theme, style="Large.TCheckbutton",
-                                                  command=self._change_follow_system_theme)
-        if os.name == 'nt':  # only Windows has the setting to follow
-            self.follow_theme_check.grid(row=10, column=0, sticky="w", pady=(0, dp(8)))
         pause_row = ttk.Frame(advanced)
-        pause_row.grid(row=11, column=0, sticky='ew', pady=(0, dp(8)))
+        pause_row.grid(row=10, column=0, sticky='ew', pady=(0, dp(8)))
         self.pause_limit_label = ttk.Label(pause_row, text=t('settings.pause_limit'))
         self.pause_limit_label.pack(side='left')
         self.pause_limit_spin = ttk.Spinbox(
             pause_row, from_=MIN_PAUSE_LIMIT, to=MAX_PAUSE_LIMIT, increment=1, width=4,
             textvariable=self.pause_limit, font=self.ui_font, justify='center',
+            validate='key', validatecommand=(self.register(validate_pause_limit_key), '%P'),
             command=self._commit_pause_limit,
         )
         self.pause_limit_spin.pack(side='left', padx=(dp(8), 0))
@@ -2134,7 +2210,7 @@ class RefreshGui(tk.Tk):
             setattr(self, name, pill)
         ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
         estimate = ttk.LabelFrame(self.settings_details, text=t('budget.estimate'), padding=dp(8))
-        estimate.grid(row=12, column=0, sticky="ew")  # below Import, Plain background, Theme and Pause limit
+        estimate.grid(row=11, column=0, sticky="ew")  # below Import, Plain background and Pause limit
         ttk.Label(estimate, textvariable=self.ev, wraplength=dp(320), justify=tk.LEFT).grid(sticky="w")
         ttk.Label(estimate, text=t('budget.estimate_hint'), style="Muted.TLabel", wraplength=dp(320)).grid(sticky="w", pady=(dp(8), 0))
         self.budget.trace_add("write", lambda *_: self._update_ev())
@@ -2497,13 +2573,9 @@ class RefreshGui(tk.Tk):
             self.trace_input.set(parser.getboolean('GUI', 'trace_input', fallback=False))
             self.compact_tracker.set(parser.getboolean('GUI', 'compact_tracker', fallback=True))
             self.buy_friendship.set(parser.getboolean('GUI', 'buy_friendship', fallback=False))
-            self.dark_mode.set(parser.getboolean("GUI", "dark_mode", fallback=False))
-            # A fresh install follows Windows; an existing light/dark choice is kept until the user opts in.
-            try:
-                self.follow_system_theme.set(parser.getboolean(
-                    'GUI', 'follow_system_theme', fallback=not parser.has_option('GUI', 'dark_mode')))
-            except ValueError:
-                self.follow_system_theme.set(False)
+            mode, saved_dark = read_theme_preference(parser)
+            self.theme_mode.set(mode)
+            self._apply_theme_mode_state(fallback_dark=saved_dark)
             try:
                 self.plain_background.set(parser.getboolean('GUI', 'plain_background', fallback=False))
             except ValueError:
@@ -2635,10 +2707,12 @@ class RefreshGui(tk.Tk):
         parser['GUI']['sound_callouts_separate'] = 'True'
         pending = getattr(self, '_timing_migration_pending', False)
         parser['GUI']['settings_version'] = str(getattr(self, '_loaded_settings_version', 0) if pending else SETTINGS_VERSION)
+        theme_mode = self.theme_mode.get() if self.theme_mode.get() in THEME_MODES else 'system'
+        parser['GUI']['theme'] = theme_mode
         parser["GUI"]["dark_mode"] = str(self.dark_mode.get())
         parser['GUI']['plain_background'] = str(self.plain_background.get())
         parser['GUI']['tidy_diagnostics'] = str(self.tidy_diagnostics.get())
-        parser['GUI']['follow_system_theme'] = str(self.follow_system_theme.get())
+        parser['GUI']['follow_system_theme'] = str(theme_mode == 'system')
         parser["GUI"]["credits_seen"] = str(self.credits_seen.get())
         parser["GUI"]["show_credits_on_startup"] = str(self.credits_on_startup.get())
         parser['GUI']['check_for_updates'] = str(self.check_updates.get())
@@ -2676,8 +2750,8 @@ class RefreshGui(tk.Tk):
             self.compact_button.pack_forget()
 
     def _sync_system_theme(self):
-        """Match Windows' app theme while following it; True when the theme changed."""
-        if not self.follow_system_theme.get():
+        """Match Windows' app theme while in System mode; True when the theme changed."""
+        if self.theme_mode.get() != 'system':
             return False
         dark = system_theme.windows_prefers_dark()
         if dark is None or dark == self.dark_mode.get():
@@ -2703,14 +2777,6 @@ class RefreshGui(tk.Tk):
                 self._system_theme_job = self.after(system_theme.POLL_MS, self._poll_system_theme)
             except tk.TclError:
                 pass  # the window is closing
-
-    def _change_follow_system_theme(self):
-        self._sync_system_theme()
-        try:
-            self._write_sound_preference()
-        except (OSError, UnicodeError, configparser.Error) as exc:
-            self.setting_notice.set(t('settings.theme_unsaved'))
-            self._append_log(f'Theme preference save failed: {exc}\n')
 
     def _change_plain_background(self):
         self.scenery.set_enabled(not self.plain_background.get())

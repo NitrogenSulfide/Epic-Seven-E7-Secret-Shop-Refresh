@@ -611,27 +611,28 @@ class FollowSystemThemeTests(unittest.TestCase):
             system = {'dark': True}
             stack.enter_context(patch.object(st, 'windows_prefers_dark', lambda **kw: system['dark']))
 
-            # Fresh install (no saved dark_mode): follows Windows, which is dark.
+            # Fresh install (no saved theme or dark_mode): System follows Windows, which is dark.
             app, config = self._app(stack, root, '', True)
             try:
-                self.assertTrue(app.follow_system_theme.get())
+                self.assertEqual(app.theme_mode.get(), 'system')
                 self.assertTrue(app.dark_mode.get())
+                self.assertFalse(hasattr(app, 'follow_theme_check'))
                 # Windows switches to light: the poll follows and saves.
                 system['dark'] = False
                 app._poll_system_theme()
                 self.assertFalse(app.dark_mode.get())
                 parser = configparser.ConfigParser(); parser.read(config, encoding='utf-8')
+                self.assertEqual(parser.get('GUI', 'theme'), 'system')
                 self.assertFalse(parser.getboolean('GUI', 'dark_mode'))
-                self.assertTrue(parser.getboolean('GUI', 'follow_system_theme'))
-                # The theme button is an explicit choice: it stops following.
-                app._toggle_dark_mode()
+                # Choosing Dark fixes the theme and ignores Windows.
+                app.theme_buttons['dark'].invoke()
+                self.assertEqual(app.theme_mode.get(), 'dark')
                 self.assertTrue(app.dark_mode.get())
-                self.assertFalse(app.follow_system_theme.get())
                 app._poll_system_theme()
                 self.assertTrue(app.dark_mode.get())  # Windows is light, the choice stays dark
-                # Ticking the box again matches Windows at once.
-                app.follow_system_theme.set(True)
-                app._change_follow_system_theme()
+                # Choosing System again matches Windows at once.
+                app.theme_buttons['system'].invoke()
+                self.assertEqual(app.theme_mode.get(), 'system')
                 self.assertFalse(app.dark_mode.get())
             finally:
                 app.destroy()
@@ -640,15 +641,16 @@ class FollowSystemThemeTests(unittest.TestCase):
             system['dark'] = True
             app, config = self._app(stack, root, 'dark_mode = False\n', True)
             try:
-                self.assertFalse(app.follow_system_theme.get())
+                self.assertEqual(app.theme_mode.get(), 'light')
                 self.assertFalse(app.dark_mode.get())
             finally:
                 app.destroy()
 
-            # Unknown (registry value missing): keep the saved theme even while following.
+            # Unknown (registry value missing): keep the saved theme even while in System mode.
             system['dark'] = None
             app, config = self._app(stack, root, 'dark_mode = True\nfollow_system_theme = True\n', None)
             try:
+                self.assertEqual(app.theme_mode.get(), 'system')
                 self.assertTrue(app.dark_mode.get())
                 self.assertFalse(app._sync_system_theme())
             finally:

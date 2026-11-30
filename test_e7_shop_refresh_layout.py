@@ -50,6 +50,13 @@ def main():
                 problems.append('sound checkbox clipped')
             if app.stop_button.winfo_rooty() + app.stop_button.winfo_height() > app.winfo_rooty() + app.winfo_height() - app._dp(8):
                 problems.append('stop button below window')
+            if app.theme_switch.winfo_rootx() + app.theme_switch.winfo_width() > app.header_frame.winfo_rootx() + app.header_frame.winfo_width():
+                problems.append('theme switch overflows header')
+            if app.coffee_button.winfo_rootx() < app.version_button.winfo_rootx() + app.version_button.winfo_width():
+                problems.append('header actions overlap version button')
+            for mode, button in app.theme_buttons.items():
+                if button.winfo_width() < button.winfo_reqwidth():
+                    problems.append(f'theme button {mode} clipped')
             if app.activity.column('time', 'width') < app.ui_font.measure('23:59:59') + app._dp(16):
                 problems.append('timestamp clipped')
             if app.table_rowheight < app.ui_font.metrics('linespace') + app._dp(8):
