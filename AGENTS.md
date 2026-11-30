@@ -57,6 +57,22 @@ Automated checks, independent review, live-engine/game verification and
 publication approval are separate gates. Approval names the exact package and
 destination. Never push to Solunium's upstream repository.
 
+# Development loop
+
+Quick rounds and release candidates have different gates (owner decision 2026-11-30).
+
+- Quick round (a change the owner will try): run the tests for what changed,
+  `python tools/run_tests_parallel.py $(python tools/pick_tests.py main)`, under
+  tools/run_tests_hidden_desktop.py (about 1-2 min), plus screenshots for any visual change.
+  The owner tries GUI-only changes from source through a local dev launcher (no build);
+  engine changes, elevation-sensitive behaviour and packaging need a real build.
+- Release candidate: the full suite in parallel (`python tools/run_tests_parallel.py -j 8`,
+  about 5 min; slow modules are split per test), a signed build, and the review tiers in
+  full, including Codex where required.
+- Small UI tweaks are made directly; larger multi-file features go to a helper builder. One
+  review by the agent that did not build, once per feature; skip review for visual tweaks
+  whose real gate is the owner's check.
+
 # Local artifact retention
 
 Keep the current version plus five previous distinct versions as complete local

@@ -56,7 +56,13 @@ Second pass (Neon builds, Claude reviews, Codex sanity-checks), from that test:
 
 Second pass done 2026-11-30 (merged f530578; Neon build, Claude + Codex review): 3-way theme
 switch; import dialog explains the shared folder up front and shows problems inline (no stacked
-messageboxes; 0.2.8+ copies detected); pause box digits only, max 99. User test pending.
+messageboxes; 0.2.8+ copies detected); pause box digits only, max 99. User passed it.
+Theme control then became one morphing icon button (System = half-filled circle, Light = sun,
+Dark = moon; ~200 ms morph), merged 9393d2a. User test pending.
+
+Known, pre-existing (also on acd7668): test_e7_shop_refresh_layout reports "history viewport too
+short" at 1920x1080 @ 200%. It is a script-style check that `unittest discover` never ran;
+tools/run_tests_parallel.py runs it as a script now.
 
 User feedback on lag after 0.3.0: the smearing and artifacts are gone, but moving the window,
 slow or fast, still lags noticeably. A pure move already skips `Scenery.render`, so L4/L5
