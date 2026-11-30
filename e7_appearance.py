@@ -111,26 +111,6 @@ def coffee_icon(master, size):
     return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=master)
 
 
-def theme_icon(master, size, dark):
-    if Image is None:
-        return None
-    canvas = Image.new('RGBA', (size*3, size*3))
-    draw = ImageDraw.Draw(canvas)
-    color = '#fbbf24' if dark else '#334155'
-    s = size*3
-    if dark:
-        draw.ellipse((s*.30,s*.30,s*.70,s*.70), fill=color)
-        import math
-        for angle in range(0,360,45):
-            a = math.radians(angle)
-            draw.line((s*(.5+.31*math.cos(a)),s*(.5+.31*math.sin(a)),
-                       s*(.5+.43*math.cos(a)),s*(.5+.43*math.sin(a))), fill=color, width=max(2,s//16))
-    else:
-        draw.ellipse((s*.16,s*.12,s*.84,s*.87), fill=color)
-        draw.ellipse((s*.38,s*.03,s*.96,s*.66), fill=(0,0,0,0))
-    return ImageTk.PhotoImage(canvas.resize((size,size), Image.Resampling.LANCZOS), master=master)
-
-
 def currency_icons(master, assets, size):
     if Image is None:
         return {}

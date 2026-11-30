@@ -205,7 +205,7 @@
   "import_settings.install_row": "{name}  —  {location}  —  último uso: {date}",
   "import_settings.last_used": "Último uso: {date}. A pasta da versão anterior será apenas consultada.",
   "import_settings.most_recent_selected": "A versão usada mais recentemente está selecionada. As pastas das versões anteriores serão apenas consultadas.",
-  "import_settings.none_found": "Nenhuma cópia anterior à versão 0.2.8 foi encontrada, então não há nada para importar.",
+  "import_settings.none_found": "Nenhuma cópia anterior à versão 0.2.8 foi encontrada ao lado desta, na Área de Trabalho ou em Downloads, então não há nada para importar.",
   "import_settings.not_an_older_copy": "Essa pasta não contém configurações de uma versão anterior.",
   "import_settings.one_found": "Foram encontradas configurações e histórico de {name} em {location}. Deseja importar esses dados?",
   "import_settings.open": "Importar configurações de uma versão anterior…",

@@ -205,7 +205,7 @@
   "import_settings.install_row": "{name}  —  {location}  —  last used {date}",
   "import_settings.last_used": "Last used {date}. The older folder is only read, never changed.",
   "import_settings.most_recent_selected": "The most recently used is selected. The older folders are only read, never changed.",
-  "import_settings.none_found": "No older copies (before 0.2.8) were found, so there is nothing to import.",
+  "import_settings.none_found": "No older copies (before 0.2.8) were found next to this one, on the Desktop or in Downloads, so there is nothing to import.",
   "import_settings.not_an_older_copy": "That folder does not contain settings from an older version.",
   "import_settings.one_found": "Found settings and history from {name} ({location}). Import them?",
   "import_settings.open": "Import settings from an older version…",
