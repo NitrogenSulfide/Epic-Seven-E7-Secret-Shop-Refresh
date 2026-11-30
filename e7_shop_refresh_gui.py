@@ -566,6 +566,7 @@ class RefreshGui(tk.Tk):
         self._purchase_sound_free_at = 0.0
         self.compact_tracker = tk.BooleanVar(value=True)
         self.dark_mode = tk.BooleanVar(value=False)
+        self.plain_background = tk.BooleanVar(value=False)
         self.credits_seen = tk.BooleanVar(value=False)
         self.credits_on_startup = tk.BooleanVar(value=False)
         # Ask GitHub every few hours whether a newer release exists (About dialog checkbox).
@@ -668,6 +669,7 @@ class RefreshGui(tk.Tk):
         self._load_config()
         self._build_ui()
         self.scenery = Scenery(self, ASSET_DIR)
+        self.scenery.set_enabled(not self.plain_background.get())
         self.tracker = CompactTracker(self, ASSET_DIR, (self.header_frame, self.body_frame),
                                       position=self._compact_position, on_position=self._save_compact_position)
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
@@ -1994,6 +1996,13 @@ class RefreshGui(tk.Tk):
         self.import_settings_button = ttk.Button(advanced, text=t('import_settings.open'),
                                                  command=self._import_older_settings)
         self.import_settings_button.grid(row=7, column=0, sticky='w', pady=(0, dp(8)))
+        # Not a session setting: it only changes how the window is drawn, so it stays usable during a run.
+        self.plain_background_check = ttk.Checkbutton(advanced, text=t('settings.plain_background'),
+                                                      variable=self.plain_background, style="Large.TCheckbutton",
+                                                      command=self._change_plain_background)
+        self.plain_background_check.grid(row=8, column=0, sticky="w")
+        ttk.Label(advanced, text=t('settings.plain_background_hint'), style="Muted.TLabel",
+                  wraplength=dp(350)).grid(row=9, column=0, sticky="w", pady=(0, dp(8)))
         self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
                                       self.import_settings_button])
         # Settings save themselves, so the dock holds only Start and Stop.
@@ -2025,7 +2034,7 @@ class RefreshGui(tk.Tk):
             setattr(self, name, pill)
         ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
         estimate = ttk.LabelFrame(self.settings_details, text=t('budget.estimate'), padding=dp(8))
-        estimate.grid(row=7, column=0, sticky="ew")
+        estimate.grid(row=10, column=0, sticky="ew")  # below Import and Plain background, not on top of them
         ttk.Label(estimate, textvariable=self.ev, wraplength=dp(320), justify=tk.LEFT).grid(sticky="w")
         ttk.Label(estimate, text=t('budget.estimate_hint'), style="Muted.TLabel", wraplength=dp(320)).grid(sticky="w", pady=(dp(8), 0))
         self.budget.trace_add("write", lambda *_: self._update_ev())
@@ -2356,6 +2365,10 @@ class RefreshGui(tk.Tk):
             self.compact_tracker.set(parser.getboolean('GUI', 'compact_tracker', fallback=True))
             self.buy_friendship.set(parser.getboolean('GUI', 'buy_friendship', fallback=False))
             self.dark_mode.set(parser.getboolean("GUI", "dark_mode", fallback=False))
+            try:
+                self.plain_background.set(parser.getboolean('GUI', 'plain_background', fallback=False))
+            except ValueError:
+                self.plain_background.set(False)
             self.credits_seen.set(parser.getboolean("GUI", "credits_seen", fallback=False))
             self.credits_on_startup.set(parser.getboolean("GUI", "show_credits_on_startup", fallback=False))
             self.check_updates.set(parser.getboolean('GUI', 'check_for_updates', fallback=True))
@@ -2480,6 +2493,7 @@ class RefreshGui(tk.Tk):
         pending = getattr(self, '_timing_migration_pending', False)
         parser['GUI']['settings_version'] = str(getattr(self, '_loaded_settings_version', 0) if pending else SETTINGS_VERSION)
         parser["GUI"]["dark_mode"] = str(self.dark_mode.get())
+        parser['GUI']['plain_background'] = str(self.plain_background.get())
         parser["GUI"]["credits_seen"] = str(self.credits_seen.get())
         parser["GUI"]["show_credits_on_startup"] = str(self.credits_on_startup.get())
         parser['GUI']['check_for_updates'] = str(self.check_updates.get())
@@ -2512,6 +2526,14 @@ class RefreshGui(tk.Tk):
             self.compact_button.pack(side='left', padx=(0, self._dp(8)), before=self.coffee_button)
         elif not running and self.compact_button.winfo_manager():
             self.compact_button.pack_forget()
+
+    def _change_plain_background(self):
+        self.scenery.set_enabled(not self.plain_background.get())
+        self._schedule_layout()
+        try:
+            self._write_sound_preference()
+        except (OSError, UnicodeError, configparser.Error):
+            pass
 
     def _save_tracker_preference(self):
         try:

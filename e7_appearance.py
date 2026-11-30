@@ -192,6 +192,8 @@ class Scenery:
         self.pending_since = 0.0
         self.job_immediate = False
         self._corner_cache = {}
+        self.enabled = True
+        self.styles = {}  # widget -> (scenery style, original style) for the plain-background switch
         self.layer_image = None
         self.backdrop_key = None
         self.layer = tk.Label(root,borderwidth=0,highlightthickness=0)
@@ -240,6 +242,7 @@ class Scenery:
                 if children:
                     options['children'] = children
                 style.layout(name,[(element,options)])
+                self.styles[widget] = (name, widget.cget('style'))
                 widget.configure(style=name)
                 self.widgets.append([widget,photo,None])
         visit(root)
@@ -308,8 +311,29 @@ class Scenery:
         photo.tk.call(str(photo), 'configure', '-width', image.width, '-height', image.height)
         photo.paste(image)
 
+    def set_enabled(self, enabled):
+        """Plain background (F6): swap every see-through widget back to its own
+        solid ttk style and hide the artwork layer, or restore both. Live, no restart."""
+        enabled = bool(enabled)
+        if enabled == self.enabled:
+            return
+        self.enabled = enabled
+        if not enabled:
+            self.close()
+            self.layer.place_forget()
+        for widget, (name, original) in self.styles.items():
+            if widget.winfo_exists():
+                widget.configure(style=name if enabled else original)
+        if enabled:
+            self.layer.place(x=0,y=0,relwidth=1,relheight=1)
+            self.layer.lower()
+            for item in self.widgets:
+                item[2] = None  # crops were not kept current while plain
+            self.cache_key = None
+            self.schedule()
+
     def schedule(self, event=None):
-        if Image is None or not getattr(self,'sources',{}):
+        if Image is None or not getattr(self,'sources',{}) or not self.enabled:
             return
         tracker = getattr(self.root, 'tracker', None)
         if tracker is not None and tracker.active:
@@ -337,6 +361,8 @@ class Scenery:
         if self.job is not None:
             self.root.after_cancel(self.job)
         self.job = None
+        if not self.enabled:
+            return
         self.render_calls += 1
         dark = self.root.dark_mode.get()
         if dark not in self.sources:

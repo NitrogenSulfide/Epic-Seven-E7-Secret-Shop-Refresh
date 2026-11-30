@@ -498,6 +498,72 @@ class CompactBarPositionTests(unittest.TestCase):
                     app.destroy()
 
 
+class PlainBackgroundTests(unittest.TestCase):
+    """F6: plain background switches see-through widgets to solid styles live, and persists."""
+
+    def test_toggle_swaps_styles_hides_layer_and_persists(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            gui_config = root / 'ShopRefreshGUI.ini'
+            for name, value in (('APP_DIR', root), ('DATA_DIR', root), ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                                ('GUI_CONFIG_FILE', gui_config), ('HISTORY_FILE', root / 'history.csv')):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            stack.enter_context(patch.object(
+                gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+            gui_config.write_text('[GUI]\ncontrol_mode = ADB\nplain_background = True\n', encoding='utf-8')
+            app = gui.RefreshGui()
+            app.withdraw()
+            try:
+                scenery = app.scenery
+                self.assertTrue(app.plain_background.get())
+                self.assertFalse(scenery.enabled)
+                self.assertTrue(scenery.styles, 'expected see-through widgets')
+                for widget, (name, original) in scenery.styles.items():
+                    self.assertEqual(str(widget.cget('style')), original)
+                self.assertEqual(scenery.layer.winfo_manager(), '')
+                calls = scenery.render_calls
+                scenery.schedule(); scenery.render()
+                self.assertEqual(scenery.render_calls, calls)  # nothing is drawn while plain
+
+                app.plain_background.set(False)
+                app._change_plain_background()
+                self.assertTrue(scenery.enabled)
+                for widget, (name, original) in scenery.styles.items():
+                    self.assertEqual(str(widget.cget('style')), name)
+                self.assertEqual(scenery.layer.winfo_manager(), 'place')
+                parser = configparser.ConfigParser()
+                parser.read(gui_config, encoding='utf-8')
+                self.assertFalse(parser.getboolean('GUI', 'plain_background'))
+                self.assertEqual(parser.get('GUI', 'control_mode'), 'ADB')
+            finally:
+                app.destroy()
+
+    def test_default_is_off_and_a_bad_value_is_ignored(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary)
+            gui_config = root / 'ShopRefreshGUI.ini'
+            for name, value in (('APP_DIR', root), ('DATA_DIR', root), ('CONFIG_FILE', root / 'ADBconfig.ini'),
+                                ('GUI_CONFIG_FILE', gui_config), ('HISTORY_FILE', root / 'history.csv')):
+                stack.enter_context(patch.object(gui, name, value))
+            for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
+                stack.enter_context(patch.object(gui.RefreshGui, method))
+            stack.enter_context(patch.object(
+                gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
+            for text in ('', 'plain_background = maybe\nbuy_covenant = False\n'):
+                gui_config.write_text('[GUI]\ncontrol_mode = ADB\n' + text, encoding='utf-8')
+                app = gui.RefreshGui()
+                app.withdraw()
+                try:
+                    self.assertFalse(app.plain_background.get())
+                    self.assertTrue(app.scenery.enabled)
+                    if text:
+                        self.assertFalse(app.buy_covenant.get())  # later preferences still load
+                finally:
+                    app.destroy()
+
+
 class CrashHandlerTests(unittest.TestCase):
     """F4: anonymized crash logs, non-recursive dialog, Copy report, control exceptions, cleanup."""
 
