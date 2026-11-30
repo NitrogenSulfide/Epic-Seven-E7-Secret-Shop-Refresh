@@ -1,3 +1,19 @@
+0.3.0 (beta) · Smoother window, small comforts
+
+• Dragging or resizing the window is much smoother: the background art is
+  redrawn once after the size settles instead of several times per step, and
+  no longer slides behind the cards while you drag an edge.
+• When a session stops because it needs you (an error or a covered game
+  window), the app plays its own short alert and flashes its taskbar button,
+  without taking focus. Normal stops keep the old sound.
+• The window remembers its size, position and maximized state. A position
+  that is no longer on any screen falls back to the centred default.
+• Only one copy runs at a time: opening it again brings the running window
+  to the front. Restarts for language, administrator rights and updates
+  still work.
+• If something unexpected goes wrong, a crash window shows a report you can
+  copy (personal paths removed), and the report is also saved to the logs.
+
 0.2.11 (beta) · Faster update notice
 
 • The app now looks for a new version every few hours instead of once a day,
