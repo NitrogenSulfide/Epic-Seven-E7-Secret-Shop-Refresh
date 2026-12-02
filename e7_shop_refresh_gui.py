@@ -811,7 +811,22 @@ class RefreshGui(tk.Tk):
         self.status_label.set(t(key) if key else state)
 
     def _configure_scaling(self):
+        if self._windowingsystem == 'x11':
+            self._match_x11_font_scaling()
         self.ui_scale = self.winfo_fpixels("1i") / 96.0
+
+    def _match_x11_font_scaling(self):
+        """On X11, Xft sizes fonts from the desktop's Xft.dpi (Cinnamon/GNOME 2x scaling sets 192), while Tk
+        measures pixels from the X server's DPI (often 96). Fonts then come out twice as big as every padding,
+        icon and fixed width. Raise Tk's scaling to the factor the fonts were actually rendered at."""
+        try:
+            requested = 12
+            rendered = abs(float(tkfont.Font(self, family="Segoe UI", size=requested).actual('size')))
+        except (tk.TclError, ValueError, TypeError):
+            return
+        factor = rendered / requested
+        if 1.1 <= factor <= 4:
+            self.tk.call('tk', 'scaling', float(self.tk.call('tk', 'scaling')) * factor)
 
     def _load_icon(self):
         try:
