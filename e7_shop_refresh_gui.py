@@ -811,7 +811,7 @@ class RefreshGui(tk.Tk):
         self.status_label.set(t(key) if key else state)
 
     def _configure_scaling(self):
-        if self._windowingsystem == 'x11':
+        if self.tk.call('tk', 'windowingsystem') == 'x11':
             self._match_x11_font_scaling()
         self.ui_scale = self.winfo_fpixels("1i") / 96.0
 
@@ -820,9 +820,11 @@ class RefreshGui(tk.Tk):
         measures pixels from the X server's DPI (often 96). Fonts then come out twice as big as every padding,
         icon and fixed width. Raise Tk's scaling to the factor the fonts were actually rendered at."""
         try:
-            requested = 12
-            rendered = abs(float(tkfont.Font(self, family="Segoe UI", size=requested).actual('size')))
+            requested = 100  # large probe: actual('size') is rounded to whole points
+            rendered = float(tkfont.Font(self, family="Segoe UI", size=requested).actual('size'))
         except (tk.TclError, ValueError, TypeError):
+            return
+        if rendered <= 0:  # a negative size is in pixels, not points; leave scaling alone
             return
         factor = rendered / requested
         if 1.1 <= factor <= 4:

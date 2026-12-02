@@ -5,7 +5,7 @@ import e7_shop_refresh_gui as gui
 
 
 class FakeFont:
-    rendered = 12
+    rendered = 100
 
     def __init__(self, *_args, **_kwargs):
         pass
@@ -39,15 +39,18 @@ class X11FontScalingTest(unittest.TestCase):
         return app.tk.scaling
 
     def test_xft_dpi_192_on_96_dpi_server_doubles_tk_scaling(self):
-        self.assertAlmostEqual(self.run_with(24), 2 * 96 / 72)
+        self.assertAlmostEqual(self.run_with(200), 2 * 96 / 72)
+
+    def test_fractional_desktop_scale(self):
+        self.assertAlmostEqual(self.run_with(125), 1.25 * 96 / 72)
 
     def test_matching_fonts_leave_scaling_alone(self):
-        self.assertAlmostEqual(self.run_with(12), 96 / 72)
-        self.assertAlmostEqual(self.run_with(12.5), 96 / 72)
+        self.assertAlmostEqual(self.run_with(100), 96 / 72)
+        self.assertAlmostEqual(self.run_with(105), 96 / 72)
 
     def test_negative_pixel_size_and_absurd_factors(self):
-        self.assertAlmostEqual(self.run_with(-24), 2 * 96 / 72)
-        self.assertAlmostEqual(self.run_with(120), 96 / 72)
+        self.assertAlmostEqual(self.run_with(-200), 96 / 72)
+        self.assertAlmostEqual(self.run_with(1000), 96 / 72)
 
 
 if __name__ == '__main__':
