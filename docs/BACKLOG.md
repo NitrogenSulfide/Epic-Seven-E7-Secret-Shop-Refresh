@@ -4,7 +4,7 @@ Surveyed 2026-11-29 at v0.2.11 (`afe66d3`). Backlog only: nothing here is schedu
 
 ## Status (keep this up to date)
 
-Last updated 2026-11-29, during the next-release work after **v0.3.0** (`024d402`). When an item ships, move it here
+Last updated 2026-12-05, prepared for **v0.3.1** (`main`, pending Orlando RC build). When an item ships, move it here
 with the version; leave its row below for the original reasoning.
 
 | Item | State | Where |
@@ -15,16 +15,16 @@ with the version; leave its row below for the original reasoning.
 | L4 corner sprites | Partly, 0.3.0 | Antialiased corner quadrants are cached; slices are still keyed by window size |
 | L5 fixed-size backdrop | Partly, 0.3.0 | Backdrop pinned at screen size, grows in quarter-screen steps, never shrinks; slices are still re-cropped per size |
 | F1 Needs-attention alert | Done, 0.3.0 | `attention.wav` + taskbar flash without focus (`e7_window_state.py`) |
-| F2 remember window size/position | Done (next release) | 0.3.0: main window (`fit_geometry`). Next release: the compact bar keeps its own spot (`compact_position`, clamped to connected monitors, saved only after a real move); the main window now also returns to its own spot after a session (it used to reopen where the bar was) |
+| F2 remember window size/position | Done, 0.3.1 (pending RC) | 0.3.0: main window (`fit_geometry`). 0.3.1: the compact bar keeps its own spot (`compact_position`, clamped to connected monitors, saved only after a real move); the main window now also returns to its own spot after a session (it used to reopen where the bar was) |
 | F4 crash handler | Done, 0.3.0 | `e7_crash.py` (max 3 logs per open dialog) |
 | F5 single instance | Done, 0.3.0 | `e7_single_instance.py`; update handover steps aside if a hand-opened copy holds the lock |
-| F6 plain background | Done (next release); drag test: no difference | Advanced > Plain background, off by default (`Scenery.set_enabled`). User test 2026-11-30 (build 4fb73bf): moving the window lags the same with it on, so the fake transparency is not the cost and L6 will not fix move lag; the lag is Tk/window moving itself |
-| F7 follow Windows theme | Done (next release) | Header System / Light / Dark switch, System by default (`[GUI] theme`; old `dark_mode`/`follow_system_theme` migrated and still written; Windows polled every 5 s) |
-| F14 diagnostics retention | Done (next release) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
-| Import settings button hidden | Fixed (next release) | The budget estimate box covered it (Advanced grid row clash) |
-| F8 History polish | Done (next release) | Local-time Started column, sortable headings (▲/▼), 500 rows shown (was 25), Delete selected rows (archived first, CSV kept in UTC) |
-| F12 pause timeout | Done (next release) | Advanced > Pause timeout, 5–99 s (default 10; only 2 digits can be typed); passed as `--pause-limit` only to engines that report `pause limit v1` |
-| F9 Test recognition | Done (next release) | Diagnostics > Test recognition: a Background `--dry-run` session (navigates and recognizes, never Buys or Refreshes, not recorded in History); "Dry run complete" shows as Finished. Disabled in Mouse/ADB with a tooltip |
+| F6 plain background | Done, 0.3.1 (pending RC); drag test: no difference | Advanced > Plain background, off by default (`Scenery.set_enabled`). User test 2026-11-30 (build 4fb73bf): moving the window lags the same with it on, so the fake transparency is not the cost and L6 will not fix move lag; the lag is Tk/window moving itself |
+| F7 follow Windows theme | Done, 0.3.1 (pending RC) | Header System / Light / Dark morphing icon switch, System by default (`[GUI] theme`; old `dark_mode`/`follow_system_theme` migrated and still written; Windows polled every 5 s) |
+| F14 diagnostics retention | Done, 0.3.1 (pending RC) | Startup only: session logs and `mouse-failures/` older than 30 days go, the newest 20 of each kind always stay (`e7_retention.py`); Diagnostics checkbox to turn it off |
+| Import settings button hidden | Fixed, 0.3.1 (pending RC) | The budget estimate box covered it (Advanced grid row clash) |
+| F8 History polish | Done, 0.3.1 (pending RC) | Local-time Started column, sortable headings (▲/▼), 500 rows shown (was 25), Delete selected rows (archived first, CSV kept in UTC) |
+| F12 pause timeout | Done, 0.3.1 (pending RC) | Advanced > Pause timeout, 5–99 s (default 10; only 2 digits can be typed); passed as `--pause-limit` only to engines that report `pause limit v1` |
+| F9 Test recognition | Done, 0.3.1 (pending RC) | Diagnostics > Test recognition: a Background `--dry-run` session (navigates and recognizes, never Buys or Refreshes, not recorded in History); "Dry run complete" shows as Finished. Disabled in Mouse/ADB with a tooltip |
 | F3 keep PC awake | On hold (user, 2026-11-29) | |
 | L6, L7, F10–F42 (except those above) | Open | See the user's picks below |
 

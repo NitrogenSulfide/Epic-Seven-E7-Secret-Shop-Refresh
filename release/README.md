@@ -1,5 +1,7 @@
 # E7 Shop Refresh — NitrogenSulfide (Blue Natto)
 
+Version **0.3.1** adds a System/Light/Dark theme button that follows Windows, local-time sortable History with up to 500 rows and row deletion, a Background-mode **Test recognition** dry run, a configurable pause timeout (5–99 s), a saved compact-bar position, an optional Plain background mode, automatic 30-day diagnostics cleanup, clearer older-version settings import, and 2× Linux X11 scaling.
+
 Version **0.3.0** makes dragging and resizing the window smooth, remembers its size and position, runs only one copy at a time, plays a distinct alert and flashes the taskbar when a session needs you, and shows a copyable crash report if something goes wrong.
 
 Version **0.2.11** looks for new versions at most every few hours instead of once a day, also while the app stays open, so the **Update · v…** button shows up the same day a release comes out.
@@ -34,7 +36,7 @@ are faster (about 5–6.5 seconds per refresh on Steam at 2560 × 1440, down fro
 8.5). It also includes the 0.1.4 trial changes: the global Stop key, optional
 Friendship Points purchases, remaining-time estimates, BlueStacks fixes and warm
 display tint handling. See CHANGELOG.txt or About & Credits → Release notes.
-Players need only **E7ShopRefresh-0.3.0.zip**; extract it into a fresh folder.
+Players need only **E7ShopRefresh-0.3.1.zip**; extract it into a fresh folder.
 New settings start in Background mode. Your existing saved mode is preserved; the
 app offers a one-click switch when another mode suits the game it finds.
 

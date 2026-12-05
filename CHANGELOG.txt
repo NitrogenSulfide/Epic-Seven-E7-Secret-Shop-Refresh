@@ -1,3 +1,33 @@
+0.3.1 (beta) · Theme switch, history polish, recognition test
+
+• One button in the top-right header now switches between System (follows
+  Windows' light or dark theme automatically, on by default), Light, and Dark.
+• History table polish: the Started column now shows local time (the saved
+  CSV stays UTC), columns sort when you click a heading, up to 500 sessions
+  are shown (up from 25), and you can Delete selected rows (the original CSV
+  is archived first).
+• Diagnostics > Test recognition (Background mode): runs a no-spend dry run
+  that opens the Secret Shop and verifies that items, Buy buttons and the
+  Refresh button are recognized without buying, refreshing or adding to
+  History.
+• Settings > Advanced > Pause timeout (s): choose how long a paused Mouse or
+  Background session waits for the game to be ready again before stopping
+  (5–99 seconds, default 10).
+• The compact tracker bar now remembers its own screen-clamped position, and
+  the main window returns to its own spot after a session instead of
+  reopening where the compact bar was.
+• Settings > Advanced > Plain background (faster window moves): optional
+  solid-panel mode with the see-through artwork off (off by default).
+• Diagnostics > Delete diagnostics older than 30 days: cleans up old session
+  logs and failure pictures at startup while always keeping the newest 20 of
+  each kind. History is never touched.
+• Fixed: "Import settings from an older version…" in Advanced was hidden
+  behind the budget estimate box. The import dialog also explains upfront
+  that versions 0.2.8 and later already share settings automatically, and
+  shows status messages inline instead of stacking popups.
+• Linux (X11): matched Tk scaling to Xft font DPI so icons and controls
+  scale together with text on 2x desktops.
+
 0.3.0 (beta) · Smoother window, small comforts
 
 • Dragging or resizing the window is much smoother: the background art is
