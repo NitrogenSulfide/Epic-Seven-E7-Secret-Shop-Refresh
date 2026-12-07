@@ -63,7 +63,7 @@ The globe button in the header switches the app UI to **Brazilian Portuguese (PT
 | Epic Seven on **Steam** (Windows 11) | Tested | Not tested | Unavailable |
 | Epic Seven on **Steam** (Linux, Proton) | Tested | Unavailable | Unavailable |
 | Official **STOVE** client | Tested | Tested | Unavailable |
-| **STOVE** on Linux (Wine, Lutris, Bottles) | Experimental, untested | Unavailable | Unavailable |
+| **STOVE** on Linux (Proton/Wine) | Tested (GE-Proton) | Unavailable | Unavailable |
 | Google Play Games on PC **Developer Emulator** | Unavailable | Tested | Tested |
 
 Other clients and emulators have not been tested. **Epic Seven must be in English**, in landscape, at least 640 × 360. On Windows, non-English OS installations are supported as long as English or another Latin-script Windows OCR language pack is installed.
@@ -85,7 +85,7 @@ Clicks go straight to the game window and frames are read from the window itself
 
 Same Background mode, driven from inside the game's Wine session. Tested on Linux Mint 22 (Cinnamon, X11) with Proton Experimental. Wayland isn't supported yet: log in to an X11 session.
 
-**STOVE on Linux (experimental, untested):** Background mode also finds the STOVE client running under Lutris, Bottles, plain Wine, or Steam as a non-Steam game. Flatpak installs of Bottles or Lutris aren't supported, because the sandbox hides the game's Wine session. If you try it, please report how it went.
+**STOVE on Linux:** Background mode also finds the STOVE client running under Wine or Proton (tested with GE-Proton run outside Steam, X11; Lutris, Bottles and Steam's non-Steam-game setups should work too). Flatpak installs of Bottles or Lutris aren't supported, because the sandbox hides the game's Wine session. If you try it, please report how it went.
 
 ```bash
 git clone https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh.git
