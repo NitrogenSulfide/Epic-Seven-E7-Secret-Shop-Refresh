@@ -299,7 +299,9 @@ class XGameWindow:
     def _matches_class(self, cls):
         if self.client == 'STOVE':
             return any(isinstance(entry, str) and (
-                entry.lower() == 'epicseven.exe' or entry.startswith('steam_app_')
+                # Wine names it after the exe; Proton uses steam_app_<id> from Steam
+                # and steam_proton when run directly (seen with GE-Proton, 2026-12-07).
+                entry.lower() == 'epicseven.exe' or entry.startswith('steam_app_') or entry == 'steam_proton'
             ) for entry in cls)
         return self.app_class in cls
 

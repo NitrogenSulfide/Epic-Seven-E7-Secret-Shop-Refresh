@@ -431,7 +431,7 @@ class XGameWindowFindTest(unittest.TestCase):
             finder._find()
 
     def test_stove_matches_epicseven_exe_and_non_steam_proton_classes(self):
-        for cls in (('epicseven.exe', 'epicseven.exe'), ('EpicSeven.exe', 'Wine'), ('steam_app_999', 'steam_app_999')):
+        for cls in (('epicseven.exe', 'epicseven.exe'), ('EpicSeven.exe', 'Wine'), ('steam_app_999', 'steam_app_999'), ('steam_proton', 'steam_proton')):
             with self.subTest(cls=cls):
                 finder, nodes = self.custom_tree('STOVE', (cls, 'Epic Seven'), (('stove.exe', 'stove.exe'), 'STOVE'))
                 self.assertIs(finder._find(), nodes[0])
