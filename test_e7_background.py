@@ -311,6 +311,50 @@ class ProtonSessionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no wine program'):
                 bg.find_proton_session(proc=proc_missing)
 
+    def test_debian_wineserver64_is_matched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root/'usr-lib-wine'; lib.mkdir()
+            (lib/'wineserver64').touch(); (lib/'wine64').touch(); (lib/'wine64-preloader').touch()
+            prefix = root/'pfx'; prefix.mkdir()
+            proc = root/'proc'; proc.mkdir()
+            self.make_proc(proc, 10, lib/'wineserver64', {'WINEPREFIX': str(prefix), 'WINEESYNC': '1'})
+            self.make_proc(proc, 11, root/'elsewhere'/'wine64-preloader', {'WINEPREFIX': str(prefix)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            session = bg.find_proton_session(proc=proc)
+            self.assertEqual(session.wine, lib/'wine64')
+            self.assertEqual(session.env, {'WINEESYNC': '1'})
+
+    def test_flatpak_sandbox_gets_a_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root/'soda'/'bin'; bin_dir.mkdir(parents=True)
+            (bin_dir/'wine').touch(); (bin_dir/'wine64-preloader').touch()
+            proc = root/'proc'; proc.mkdir()
+            self.make_proc(proc, 11, bin_dir/'wine64-preloader',
+                           {'WINEPREFIX': str(root/'pfx'), 'FLATPAK_ID': 'com.usebottles.bottles'},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            with self.assertRaisesRegex(ValueError, 'Flatpak'):
+                bg.find_proton_session(proc=proc)
+            (proc/'11'/'environ').write_bytes(f'WINEPREFIX={root/"pfx"}'.encode())
+            (proc/'11'/'root').mkdir(); (proc/'11'/'root'/'.flatpak-info').touch()
+            with self.assertRaisesRegex(ValueError, 'Flatpak'):
+                bg.find_proton_session(proc=proc)
+
+    def test_a_broken_first_match_does_not_hide_a_working_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            broken = root/'broken'/'bin'; broken.mkdir(parents=True); (broken/'wine64-preloader').touch()
+            good = root/'good'/'bin'; good.mkdir(parents=True)
+            (good/'wine').touch(); (good/'wine64-preloader').touch()
+            proc = root/'proc'; proc.mkdir()
+            exe = r'C:\Games\EpicSeven\EpicSeven.exe'
+            self.make_proc(proc, 5, broken/'wine64-preloader', {'WINEPREFIX': str(root/'old')}, cmdline=exe)
+            self.make_proc(proc, 9, good/'wine64-preloader', {'WINEPREFIX': str(root/'pfx')}, cmdline=exe)
+            session = bg.find_proton_session(proc=proc)
+            self.assertEqual(session.wine, good/'wine')
+            self.assertEqual(session.prefix, root/'pfx')
+
     def test_stove_launcher_only_and_nothing_running_raise_not_running_error(self):
         expected = 'Epic Seven (Steam or STOVE) is not running. Start the game, then try again.'
         with tempfile.TemporaryDirectory() as tmp:

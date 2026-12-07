@@ -38,7 +38,7 @@ def _is_system_wine(wine):
     candidates = [wine]
     try:
         candidates.append(wine.resolve())
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: symlink loop (Python < 3.13)
         pass
     return any(path == root or root in path.parents for path in candidates for root in _SYSTEM_WINE_ROOTS)
 
@@ -96,7 +96,7 @@ def _env_prefix(env):
 def _resolve_prefix(path):
     try:
         return path.resolve()
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: symlink loop (Python < 3.13)
         return Path(os.path.normpath(str(path)))
 
 
@@ -118,7 +118,8 @@ def _find_game_session(proc):
             exe = Path(os.readlink(entry/'exe'))
         except OSError:
             exe = None
-        if exe is not None and exe.name == 'wineserver':
+        # Debian/Ubuntu Wine names it wineserver64 / wineserver32.
+        if exe is not None and exe.name.startswith('wineserver'):
             try:
                 wineservers.append((exe, _read_environ(entry.name, proc)))
             except OSError:
@@ -136,11 +137,27 @@ def _find_game_session(proc):
         except OSError:
             continue
         # Prefer STOVE (EpicSeven.exe) over a non-compatdata Steam fallback.
-        candidates.append((0 if client == 'STOVE' else 1, int(entry.name), client, exe, env))
+        # Prefer STOVE (EpicSeven.exe) over a non-compatdata Steam fallback.
+        sandboxed = 'FLATPAK_ID' in env or (entry/'root'/'.flatpak-info').exists()
+        candidates.append((0 if client == 'STOVE' else 1, int(entry.name), client, exe, env, sandboxed))
     if not candidates:
         return None
     candidates.sort(key=lambda item: (item[0], item[1]))
-    _, _, client, game_exe, env = candidates[0]
+    problem = None
+    for _, _, client, game_exe, env, sandboxed in candidates:
+        try:
+            return _game_session(client, game_exe, env, sandboxed, wineservers)
+        except ValueError as error:
+            problem = problem or error
+    raise problem
+
+
+def _game_session(client, game_exe, env, sandboxed, wineservers):
+    if sandboxed:
+        # A Flatpak sandbox (Bottles, Lutris) keeps its own /tmp, so a wine started
+        # from outside cannot reach the game's wineserver.
+        raise ValueError(f'The game is running ({client}) inside a Flatpak sandbox (Bottles or Lutris from Flathub), '
+                         'which Background mode cannot reach. Use a non-Flatpak Lutris, Bottles or Wine install.')
     prefix = _env_prefix(env)
     if prefix is None:
         raise ValueError(f'The game is running ({client}), but its Wine prefix could not be determined.')

@@ -7,7 +7,7 @@
 
 Opens Epic Seven's Secret Shop, buys the currencies you choose (**Covenant Bookmarks**, **Mystic Medals**, and optional **Friendship Points**), and refreshes until your **Skystone** or **Gold** budget is reached. Works in the **background** on **Steam** (Windows 11 and Linux/Proton) and **STOVE**, so you can keep using your PC — with **Mouse** and **ADB** modes for emulators. Windows comes as a standalone app; Linux runs from source.
 
-[Download](#ez-mode--download-extract-start) · [Screenshots](#what-it-looks-like) · [Tested Clients](#tested-game-clients) · [Features](#features) · [Linux](#linux--steam-on-proton) · [Emulators](#emulators--mouse-and-adb) · [Updating](#updating)
+[Download](#ez-mode--download-extract-start) · [Screenshots](#what-it-looks-like) · [Tested Clients](#tested-game-clients) · [Features](#features) · [Linux](#linux--steam-on-proton-stove-on-wine) · [Emulators](#emulators--mouse-and-adb) · [Updating](#updating)
 
 Hi, I'm Blue Natto. This is a small, unofficial hobby project for fellow Epic Seven players, based on Solunium's GPL-3.0 engine. Feedback and bug reports are welcome!
 
@@ -63,6 +63,7 @@ The globe button in the header switches the app UI to **Brazilian Portuguese (PT
 | Epic Seven on **Steam** (Windows 11) | Tested | Not tested | Unavailable |
 | Epic Seven on **Steam** (Linux, Proton) | Tested | Unavailable | Unavailable |
 | Official **STOVE** client | Tested | Tested | Unavailable |
+| **STOVE** on Linux (Wine, Lutris, Bottles) | Experimental, untested | Unavailable | Unavailable |
 | Google Play Games on PC **Developer Emulator** | Unavailable | Tested | Tested |
 
 Other clients and emulators have not been tested. **Epic Seven must be in English**, in landscape, at least 640 × 360. On Windows, non-English OS installations are supported as long as English or another Latin-script Windows OCR language pack is installed.
@@ -80,9 +81,11 @@ Other clients and emulators have not been tested. **Epic Seven must be in Englis
 
 Clicks go straight to the game window and frames are read from the window itself, so your pointer never moves and other windows can cover the game. Both Steam and STOVE run Epic Seven as administrator on Windows, so the app opens as administrator too (Windows asks each time you launch it).
 
-## Linux · Steam on Proton
+## Linux · Steam on Proton, STOVE on Wine
 
 Same Background mode, driven from inside the game's Wine session. Tested on Linux Mint 22 (Cinnamon, X11) with Proton Experimental. Wayland isn't supported yet: log in to an X11 session.
+
+**STOVE on Linux (experimental, untested):** Background mode also finds the STOVE client running under Lutris, Bottles, plain Wine, or Steam as a non-Steam game. Flatpak installs of Bottles or Lutris aren't supported, because the sandbox hides the game's Wine session. If you try it, please report how it went.
 
 ```bash
 git clone https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh.git

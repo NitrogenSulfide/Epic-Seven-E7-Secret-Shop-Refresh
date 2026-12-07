@@ -555,7 +555,7 @@ class ListBackgroundGamesTest(unittest.TestCase):
         window.display.close.assert_called_once()
 
     def test_game_not_running_is_an_error_for_the_scan(self):
-        with os_named('posix'), patch('e7_background.find_proton_session', side_effect=ValueError('Epic Seven (Steam) is not running.')):
+        with os_named('posix'), patch('e7_background.find_proton_session', side_effect=ValueError('Epic Seven (Steam or STOVE) is not running.')):
             with self.assertRaisesRegex(ValueError, 'not running'):
                 gui.list_background_games()
 
