@@ -178,13 +178,31 @@ class BackgroundGameTest(unittest.TestCase):
         game.click(0, 0)
         self.assertEqual(wine.sent, ['click 40 0'])
 
+    def test_linux_background_game_passes_session_client_to_xwindow(self):
+        fake_os = mock.MagicMock(wraps=os); fake_os.name = 'posix'
+        session = bg.ProtonSession(Path('/w/bin/wine'), Path('/p'), client='STOVE')
+        with mock.patch.object(bg, 'os', fake_os), \
+                mock.patch.object(bg, 'find_proton_session', return_value=session) as find_session, \
+                mock.patch.object(bg, 'XGameWindow', return_value=FakeWindow()) as xwindow, \
+                mock.patch.object(bg, 'WineInput', return_value=FakeWine()) as wine_input, \
+                mock.patch('builtins.print'):
+            bg.BackgroundGame(lambda: True)
+        find_session.assert_called_once_with()
+        xwindow.assert_called_once_with(client='STOVE')
+        wine_input.assert_called_once_with(session)
+
 
 @unittest.skipIf(os.name == 'nt', 'Linux/Proton only')
 class ProtonSessionTest(unittest.TestCase):
-    def make_proc(self, root, pid, exe, env):
+    def make_proc(self, root, pid, exe, env, cmdline=None):
         (root/str(pid)).mkdir()
-        os.symlink(exe, root/str(pid)/'exe')
+        if exe is not None:
+            os.symlink(exe, root/str(pid)/'exe')
         (root/str(pid)/'environ').write_bytes(b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()))
+        if cmdline is not None:
+            raw = (b'\0'.join(part.encode() for part in cmdline) if isinstance(cmdline, (list, tuple))
+                   else cmdline.encode()) + b'\0'
+            (root/str(pid)/'cmdline').write_bytes(raw)
 
     def test_finds_the_games_wineserver_and_proton_wine(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,6 +228,134 @@ class ProtonSessionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'not running'):
                 bg.find_proton_session(proc=Path(tmp))
 
+    def test_finds_stove_sessions_across_wine_runners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = (
+                ('lutris', root/'lutris'/'runners'/'wine'/'wine-ge-8'/'bin',
+                 root/'Games'/'epic-seven', True, {'WINEFSYNC': '1'},
+                 r'C:\Program Files (x86)\Smilegate\Games\EpicSeven\EpicSeven.exe'),
+                ('bottles', root/'bottles'/'runners'/'soda-9'/'bin',
+                 root/'bottles'/'bottles'/'EpicSeven', True, {},
+                 ['/drive_c/Games/EpicSeven/EpicSeven.exe', '--launch']),
+                ('plain_home_wine', root/'sysbin',
+                 root/'home'/'player'/'.wine', False, {},
+                 r'C:\ProgramData\Smilegate\Games\EpicSeven\epicseven.exe'),
+                ('proton_non_steam', root/'Proton - Experimental'/'files'/'bin',
+                 root/'steamapps'/'compatdata'/'123456789'/'pfx', True, {'WINEESYNC': '1'},
+                 r'Z:\home\player\Games\EpicSeven\EpicSeven.exe'),
+            )
+            for name, bin_dir, prefix, set_prefix, extra_env, cmdline in cases:
+                with self.subTest(runner=name):
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    (bin_dir.parent/'lib').mkdir(exist_ok=True)
+                    for tool in ('wine', 'wineserver', 'wine64-preloader'):
+                        (bin_dir/tool).touch()
+                    prefix.mkdir(parents=True, exist_ok=True)
+                    proc = root/f'proc-{name}'; proc.mkdir()
+                    ws_env = dict(extra_env)
+                    game_env = {'HOME': str(prefix.parent)}
+                    if set_prefix:
+                        ws_env['WINEPREFIX'] = str(prefix) + '/'
+                        game_env['WINEPREFIX'] = str(prefix)
+                    else:
+                        ws_env['HOME'] = str(prefix.parent)
+                    self.make_proc(proc, 10, '/usr/bin/bash', {})
+                    self.make_proc(proc, 20, bin_dir/'wineserver', ws_env)
+                    self.make_proc(proc, 21, bin_dir/'wine64-preloader', game_env, cmdline=cmdline)
+                    session = bg.find_proton_session(proc=proc)
+                    self.assertEqual(session.wine, bin_dir/'wine')
+                    self.assertEqual(session.prefix, prefix)
+                    self.assertEqual(session.client, 'STOVE')
+                    self.assertEqual(session.env, extra_env)
+
+    def test_falls_back_to_wine_beside_game_process_when_no_matching_wineserver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other_bin = root/'other'/'bin'; other_bin.mkdir(parents=True)
+            (other_bin/'wineserver').touch(); (other_bin/'wine').touch()
+            game_bin = root/'runner'/'bin'; game_bin.mkdir(parents=True)
+            (game_bin/'wine').touch(); (game_bin/'wine64-preloader').touch()
+            prefix = root/'pfx'; prefix.mkdir()
+            proc = root/'proc'; proc.mkdir()
+            self.make_proc(proc, 10, other_bin/'wineserver', {'WINEPREFIX': str(root/'other-pfx')})
+            self.make_proc(proc, 11, game_bin/'wine64-preloader',
+                           {'WINEPREFIX': str(prefix), 'WINEFSYNC': '1', 'SECRET': 'no'},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            session = bg.find_proton_session(proc=proc)
+            self.assertEqual(session.wine, game_bin/'wine')
+            self.assertEqual(session.prefix, prefix)
+            self.assertEqual(session.client, 'STOVE')
+            self.assertEqual(session.env, {'WINEFSYNC': '1'})
+
+    def test_wine64_fallback_and_missing_wine_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin64 = root/'runner64'/'bin'; bin64.mkdir(parents=True)
+            (bin64/'wineserver').touch(); (bin64/'wine64').touch(); (bin64/'wine64-preloader').touch()
+            prefix = root/'pfx'; prefix.mkdir()
+            link = root/'pfx-link'; os.symlink(prefix, link)
+            proc = root/'proc-64'; proc.mkdir()
+            self.make_proc(proc, 10, bin64/'wineserver', {'WINEPREFIX': str(link)})
+            self.make_proc(proc, 11, bin64/'wine64-preloader', {'WINEPREFIX': str(prefix)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            session = bg.find_proton_session(proc=proc)
+            self.assertEqual(session.wine, bin64/'wine64')
+            self.assertEqual(session.client, 'STOVE')
+
+            empty_bin = root/'broken'/'bin'; empty_bin.mkdir(parents=True)
+            (empty_bin/'wine64-preloader').touch()
+            proc_missing = root/'proc-missing'; proc_missing.mkdir()
+            self.make_proc(proc_missing, 12, empty_bin/'wine64-preloader', {'WINEPREFIX': str(prefix)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            with self.assertRaisesRegex(ValueError, 'no wine program'):
+                bg.find_proton_session(proc=proc_missing)
+
+    def test_stove_launcher_only_and_nothing_running_raise_not_running_error(self):
+        expected = 'Epic Seven (Steam or STOVE) is not running. Start the game, then try again.'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root/'wine'/'bin'; bin_dir.mkdir(parents=True)
+            (bin_dir/'wineserver').touch(); (bin_dir/'wine').touch(); (bin_dir/'wine64-preloader').touch()
+            proc = root/'proc'; proc.mkdir()
+            with self.assertRaises(ValueError) as empty_err:
+                bg.find_proton_session(proc=proc)
+            self.assertEqual(str(empty_err.exception), expected)
+            self.make_proc(proc, 10, bin_dir/'wineserver', {'WINEPREFIX': str(root/'pfx')})
+            self.make_proc(proc, 11, bin_dir/'wine64-preloader', {'WINEPREFIX': str(root/'pfx')},
+                           cmdline=r'C:\Program Files (x86)\STOVE\STOVE.exe')
+            self.make_proc(proc, 12, '/usr/bin/python3', {}, cmdline=['/usr/bin/python3', 'EpicSeven.exe'])
+            with self.assertRaises(ValueError) as launcher_err:
+                bg.find_proton_session(proc=proc)
+            self.assertEqual(str(launcher_err.exception), expected)
+
+    def test_steam_exe_outside_compatdata_is_treated_as_steam(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root/'custom-proton'/'bin'; bin_dir.mkdir(parents=True)
+            (bin_dir/'wineserver').touch(); (bin_dir/'wine').touch(); (bin_dir/'wine64-preloader').touch()
+            prefix = root/'custom-steam-pfx'; prefix.mkdir()
+            proc = root/'proc'; proc.mkdir()
+            self.make_proc(proc, 10, bin_dir/'wineserver', {'WINEPREFIX': str(prefix)})
+            self.make_proc(proc, 11, bin_dir/'wine64-preloader', {'WINEPREFIX': str(prefix)},
+                           cmdline=r'C:\Steam\steamapps\common\Epic Seven\EpicSeven_Steam.exe')
+            session = bg.find_proton_session(proc=proc)
+            self.assertEqual(session.wine, bin_dir/'wine')
+            self.assertEqual(session.prefix, prefix)
+            self.assertEqual(session.client, 'Steam')
+
+    def test_environment_does_not_add_system_lib_dirs(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != 'LD_LIBRARY_PATH'}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            for wine in (Path('/usr/bin/wine'), Path('/usr/local/bin/wine'), Path('/bin/wine'), Path('/usr/lib/wine/wine64')):
+                with self.subTest(wine=str(wine)):
+                    env = bg.ProtonSession(wine, Path('/home/player/.wine'), client='STOVE').environment()
+                    self.assertNotIn('/usr/lib', env.get('LD_LIBRARY_PATH', ''))
+                    self.assertEqual(env.get('LD_LIBRARY_PATH', ''), '')
+        with mock.patch.dict(os.environ, {**clean_env, 'LD_LIBRARY_PATH': '/custom/lib'}, clear=True):
+            env = bg.ProtonSession(Path('/usr/bin/wine'), Path('/home/player/.wine'), client='STOVE').environment()
+            self.assertEqual(env['LD_LIBRARY_PATH'], '/custom/lib')
+
 
 class XGameWindowFindTest(unittest.TestCase):
     def tree(self, *names):
@@ -221,6 +367,16 @@ class XGameWindowFindTest(unittest.TestCase):
         finder.app_class, finder.root = 'steam_app_5019180', node(children=[node(children=[g]) for g in games])
         return finder, games
 
+    def custom_tree(self, client, *windows):
+        def node(cls=(), name=None, children=()):
+            w = mock.Mock(); w.get_wm_class.return_value = cls; w.get_wm_name.return_value = name
+            w.query_tree.return_value.children = list(children); return w
+        nodes = [node(cls, name) for cls, name in windows]
+        finder = object.__new__(bg.XGameWindow)
+        finder.app_class, finder.client = 'steam_app_5019180', client
+        finder.root = node(children=[node(children=[n]) for n in nodes])
+        return finder, nodes
+
     def test_single_game_window_is_found(self):
         finder, games = self.tree('Epic Seven', 'Steam')
         self.assertIs(finder._find(), games[0])
@@ -229,6 +385,53 @@ class XGameWindowFindTest(unittest.TestCase):
         finder, _ = self.tree('Epic Seven', 'Epic Seven')
         with self.assertRaisesRegex(ValueError, 'More than one'):
             finder._find()
+
+    def test_stove_matches_epicseven_exe_and_non_steam_proton_classes(self):
+        for cls in (('epicseven.exe', 'epicseven.exe'), ('EpicSeven.exe', 'Wine'), ('steam_app_999', 'steam_app_999')):
+            with self.subTest(cls=cls):
+                finder, nodes = self.custom_tree('STOVE', (cls, 'Epic Seven'), (('stove.exe', 'stove.exe'), 'STOVE'))
+                self.assertIs(finder._find(), nodes[0])
+
+    def test_stove_ignores_unrelated_class_with_same_title(self):
+        finder, nodes = self.custom_tree('STOVE', (('firefox', 'Navigator'), 'Epic Seven'),
+                                         (('epicseven.exe', 'epicseven.exe'), 'Epic Seven'))
+        self.assertIs(finder._find(), nodes[1])
+        finder_only_other, _ = self.custom_tree('STOVE', (('firefox', 'Navigator'), 'Epic Seven'))
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            finder_only_other._find()
+
+    def test_stove_refuses_two_matching_windows(self):
+        finder, _ = self.custom_tree('STOVE', (('epicseven.exe', 'epicseven.exe'), 'Epic Seven'),
+                                     (('steam_app_999', 'steam_app_999'), 'Epic Seven'))
+        with self.assertRaisesRegex(ValueError, 'More than one'):
+            finder._find()
+
+    def test_steam_does_not_match_stove_or_other_steam_app_classes(self):
+        finder, _ = self.custom_tree('Steam', (('epicseven.exe', 'epicseven.exe'), 'Epic Seven'),
+                                     (('steam_app_999', 'steam_app_999'), 'Epic Seven'))
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            finder._find()
+
+
+class LinuxBackgroundGuiLabelTest(unittest.TestCase):
+    def test_background_mode_label_and_linux_target_names_support_stove(self):
+        import e7_shop_refresh_gui as gui
+        for platform_name in ('posix', 'nt'):
+            fake_os = mock.MagicMock(wraps=os); fake_os.name = platform_name
+            with mock.patch.object(gui, 'os', fake_os):
+                self.assertEqual(gui.mode_label('Background'), 'Background · Steam / STOVE (recommended)')
+        fake_os = mock.MagicMock(wraps=os); fake_os.name = 'posix'
+        for client in ('Steam', 'STOVE'):
+            window = mock.Mock(); window.size.return_value = (1920, 1080); window.window.id = 42
+            session = bg.ProtonSession(Path('/w/bin/wine'), Path('/p'), client=client)
+            with mock.patch.object(gui, 'os', fake_os), \
+                    mock.patch('e7_background.find_proton_session', return_value=session), \
+                    mock.patch('e7_background.XGameWindow', return_value=window) as xwindow:
+                games = gui.list_background_games()
+            name = f'Epic Seven ({client})'
+            self.assertEqual(games, [gui.BackgroundTarget(name, name, 42, 0, (0, 0, 1920, 1080))])
+            xwindow.assert_called_once_with(client=client)
+            window.display.close.assert_called_once()
 
 
 @unittest.skipIf(os.name == 'nt', 'Linux/Proton only')
