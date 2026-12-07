@@ -1,4 +1,4 @@
-"""Background control of Epic Seven on Steam (Linux/Proton and Windows) and STOVE (Windows).
+"""Background control of Epic Seven on Steam and STOVE (Linux under Proton/Wine, and Windows).
 
 Input is posted as window messages by e7_wine_input.exe, so the real pointer
 and keyboard focus are never used. On Linux the helper runs inside the game's
@@ -26,18 +26,30 @@ from e7_windows_capture import game_view
 STEAM_APP_ID = 5019180
 GAME_TITLE = 'Epic Seven'
 HELPER_NAME = 'e7_wine_input.exe'
-# Windows game processes Background accepts, by client. Both draw the same
-# GLFW 'Epic Seven' window (checked with STOVE on 2026-11-13).
+# Game executables Background accepts, by client. Both draw the same GLFW
+# 'Epic Seven' window (checked with STOVE on Windows 2026-11-13).
 WINDOWS_GAME_EXES = {'epicseven_steam.exe': 'Steam', 'epicseven.exe': 'STOVE'}
+_KEPT_WINE_ENV = ('WINEFSYNC', 'WINEESYNC', 'WINE_LARGE_ADDRESS_AWARE')
+_SYSTEM_WINE_ROOTS = (Path('/usr'), Path('/usr/local'), Path('/bin'))
 PAUSE_LIMIT = 10
+
+
+def _is_system_wine(wine):
+    candidates = [wine]
+    try:
+        candidates.append(wine.resolve())
+    except OSError:
+        pass
+    return any(path == root or root in path.parents for path in candidates for root in _SYSTEM_WINE_ROOTS)
 
 
 @dataclass(frozen=True)
 class ProtonSession:
-    """The running game's Wine session, read from its wineserver process."""
+    """The running game's Wine session, read from its wineserver or game process."""
     wine: Path
     prefix: Path
     env: dict = field(default_factory=dict)
+    client: str = 'Steam'
 
     def environment(self):
         files = self.wine.parent.parent
@@ -45,10 +57,15 @@ class ProtonSession:
         result.update(self.env)
         result['WINEPREFIX'] = str(self.prefix)
         result['WINEDEBUG'] = '-all'
-        libs = [str(files/name) for name in ('lib', 'lib64') if (files/name).is_dir()]
+        libs = [] if _is_system_wine(self.wine) else [
+            str(files/name) for name in ('lib', 'lib64') if (files/name).is_dir()
+        ]
         if os.environ.get('LD_LIBRARY_PATH'):
             libs.append(os.environ['LD_LIBRARY_PATH'])
-        result['LD_LIBRARY_PATH'] = ':'.join(libs)
+        if libs:
+            result['LD_LIBRARY_PATH'] = ':'.join(libs)
+        else:
+            result.pop('LD_LIBRARY_PATH', None)
         return result
 
 
@@ -58,8 +75,91 @@ def _read_environ(pid, proc):
     return {key.decode(errors='replace'): value.decode(errors='replace') for key, value in pairs}
 
 
+def _keep_wine_env(env):
+    return {key: env[key] for key in _KEPT_WINE_ENV if key in env}
+
+
+def _cmdline_exe_name(entry):
+    raw = (entry/'cmdline').read_bytes()
+    first = raw.split(b'\0', 1)[0].decode(errors='replace').strip().strip('"')
+    return first.replace('\\', '/').rsplit('/', 1)[-1].lower() if first else ''
+
+
+def _env_prefix(env):
+    prefix = env.get('WINEPREFIX', '')
+    if prefix:
+        return Path(prefix.rstrip('/') or '/')
+    home = env.get('HOME', '')
+    return (Path(home.rstrip('/') or '/')/'.wine') if home else None
+
+
+def _resolve_prefix(path):
+    try:
+        return path.resolve()
+    except OSError:
+        return Path(os.path.normpath(str(path)))
+
+
+def _wine_beside(executable):
+    for name in ('wine', 'wine64'):
+        candidate = executable.with_name(name)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _find_game_session(proc):
+    wineservers = []
+    candidates = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            exe = Path(os.readlink(entry/'exe'))
+        except OSError:
+            exe = None
+        if exe is not None and exe.name == 'wineserver':
+            try:
+                wineservers.append((exe, _read_environ(entry.name, proc)))
+            except OSError:
+                pass
+            continue
+        try:
+            name = _cmdline_exe_name(entry)
+        except OSError:
+            continue
+        client = WINDOWS_GAME_EXES.get(name)
+        if client is None:
+            continue
+        try:
+            env = _read_environ(entry.name, proc)
+        except OSError:
+            continue
+        # Prefer STOVE (EpicSeven.exe) over a non-compatdata Steam fallback.
+        candidates.append((0 if client == 'STOVE' else 1, int(entry.name), client, exe, env))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    _, _, client, game_exe, env = candidates[0]
+    prefix = _env_prefix(env)
+    if prefix is None:
+        raise ValueError(f'The game is running ({client}), but its Wine prefix could not be determined.')
+    target_prefix = _resolve_prefix(prefix)
+    for ws_exe, ws_env in wineservers:
+        ws_prefix = _env_prefix(ws_env)
+        if ws_prefix is None or _resolve_prefix(ws_prefix) != target_prefix:
+            continue
+        wine = _wine_beside(ws_exe)
+        if wine is not None:
+            return ProtonSession(wine, prefix, {**_keep_wine_env(env), **_keep_wine_env(ws_env)}, client=client)
+    wine = _wine_beside(game_exe) if game_exe is not None else None
+    if wine is not None:
+        return ProtonSession(wine, prefix, _keep_wine_env(env), client=client)
+    raise ValueError(f'The game is running ({client}), but no wine program was found for prefix {prefix}.')
+
+
 def find_proton_session(app_id=STEAM_APP_ID, *, proc=Path('/proc')):
-    """Locate the game's wineserver and the Proton build that started it."""
+    """Locate the game's Wine/Proton session (Steam first, then STOVE or other Wine prefixes)."""
     marker = f'compatdata/{app_id}'
     for entry in proc.iterdir():
         if not entry.name.isdigit():
@@ -77,9 +177,11 @@ def find_proton_session(app_id=STEAM_APP_ID, *, proc=Path('/proc')):
         wine = exe.with_name('wine')
         if not wine.exists():
             raise ValueError(f'The game is running, but its Proton build has no wine program at {wine}.')
-        keep = {key: env[key] for key in ('WINEFSYNC', 'WINEESYNC', 'WINE_LARGE_ADDRESS_AWARE') if key in env}
-        return ProtonSession(wine, Path(prefix.rstrip('/')), keep)
-    raise ValueError('Epic Seven (Steam) is not running. Start the game, then try again.')
+        return ProtonSession(wine, Path(prefix.rstrip('/')), _keep_wine_env(env), client='Steam')
+    session = _find_game_session(proc)
+    if session is not None:
+        return session
+    raise ValueError('Epic Seven (Steam or STOVE) is not running. Start the game, then try again.')
 
 
 def helper_path():
@@ -166,13 +268,23 @@ class WineInput:
 class XGameWindow:
     """The game's X11 window: capture, state and real-pointer checks."""
 
-    def __init__(self, app_id=STEAM_APP_ID, *, display=None):
+    client = 'Steam'
+
+    def __init__(self, app_id=STEAM_APP_ID, *, client='Steam', display=None):
         from Xlib import display as xdisplay
         self.display = display or xdisplay.Display()
         self.root = self.display.screen().root
         self.app_class = f'steam_app_{app_id}'
+        self.client = client
         self.window = self._find()
         self.frame = self._top_level(self.window)
+
+    def _matches_class(self, cls):
+        if self.client == 'STOVE':
+            return any(isinstance(entry, str) and (
+                entry.lower() == 'epicseven.exe' or entry.startswith('steam_app_')
+            ) for entry in cls)
+        return self.app_class in cls
 
     def _find(self):
         stack, found = [self.root], []
@@ -180,7 +292,7 @@ class XGameWindow:
             window = stack.pop()
             try:
                 cls = window.get_wm_class() or ()
-                if self.app_class in cls and window.get_wm_name() == GAME_TITLE:
+                if self._matches_class(cls) and window.get_wm_name() == GAME_TITLE:
                     found.append(window)
                     continue
                 stack.extend(window.query_tree().children)
@@ -240,8 +352,10 @@ class BackgroundGame:
                 require_background_permissions(self.window.pid)
             self.wine = wine or WineInput(None)
         else:
-            self.window = window or XGameWindow()
-            self.wine = wine or WineInput(session or find_proton_session())
+            if session is None and (window is None or wine is None):
+                session = find_proton_session()
+            self.window = window or XGameWindow(client=session.client)
+            self.wine = wine or WineInput(session)
         handle, width, height = self.wine.find()
         expected = getattr(self.window, 'hwnd', None)
         if expected is not None and handle != expected:

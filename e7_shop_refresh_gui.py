@@ -60,7 +60,7 @@ PROJECT_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', Fa
 DEFAULT_ENGINE_DIR = Path.home() / "Downloads" / "E7 Secret Shop Refresh" if os.name == "nt" else PROJECT_DIR
 ENGINE_NAME = "E7ADBShopRefresh.exe" if os.name == "nt" else "E7ADBShopRefresh.py"
 # Control modes this platform supports. Background drives Epic Seven on Steam
-# (directly on Windows, under Proton on Linux) without the real pointer.
+# and STOVE (directly on Windows, under Proton/Wine on Linux) without the real pointer.
 CONTROL_MODES = ('Background', 'Mouse', 'ADB') if os.name == "nt" else ('Background',)
 # Background is the default everywhere: most players run Steam or STOVE, and it
 # leaves the pointer free. Emulators get a one-click switch to Mouse.
@@ -118,8 +118,7 @@ def navigation_hint(message):
 
 def mode_label(mode):
     """What the Control mode list shows; settings keep the plain mode name."""
-    return {'Background': ('Background · Steam / STOVE (recommended)' if os.name == "nt"
-                           else 'Background · Steam (recommended)'),
+    return {'Background': 'Background · Steam / STOVE (recommended)',
             'Mouse': 'Mouse · emulators, takes over your pointer',
             'ADB': 'ADB · emulators'}.get(mode, mode)
 
@@ -534,7 +533,7 @@ class BackgroundTarget:
 
 
 def list_background_games():
-    """Read-only: find Epic Seven (Steam, or STOVE on Windows) and its game window. No input."""
+    """Read-only: find Epic Seven (Steam or STOVE) and its game window. No input."""
     if os.name == "nt":
         from e7_background import WinGameWindow
         window = WinGameWindow()
@@ -542,11 +541,13 @@ def list_background_games():
         name = f'Epic Seven ({window.game_client})'
         return [BackgroundTarget(name, name, window.hwnd, window.pid, (0, 0, width, height))]
     from e7_background import XGameWindow, find_proton_session
-    find_proton_session()
-    window = XGameWindow()
+    session = find_proton_session()
+    client = session.client if isinstance(getattr(session, 'client', None), str) else 'Steam'
+    window = XGameWindow(client=client)
     try:
         width, height = window.size()
-        return [BackgroundTarget('Epic Seven (Steam)', 'Epic Seven (Steam)', window.window.id, 0, (0, 0, width, height))]
+        name = f'Epic Seven ({client})'
+        return [BackgroundTarget(name, name, window.window.id, 0, (0, 0, width, height))]
     finally:
         window.display.close()
 
@@ -3225,7 +3226,7 @@ class RefreshGui(tk.Tk):
                                   else WindowsCapture().list_windows()), ''
             except Exception as exc:  # e.g. Xlib BadWindow when the game closes mid-scan
                 windows, error = [], str(exc) or type(exc).__name__
-                if (background and os.name == 'nt' and isinstance(exc, ValueError)
+                if (background and isinstance(exc, ValueError)
                         and error == 'Epic Seven (Steam or STOVE) is not running. Start the game, then try again.'):
                     notice_key = 'connection.windows_game_not_running'
             suggestion = suggested_mode(background, windows, error)
