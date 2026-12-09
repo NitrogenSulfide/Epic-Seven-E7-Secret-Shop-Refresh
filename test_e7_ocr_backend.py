@@ -36,9 +36,23 @@ class TesseractBackendTest(unittest.TestCase):
         self.assertEqual([w['text'] for w in result['words']], ['friendship', 'points', '1/1', 'buy'])
         self.assertIn('--psm', run.call_args.args[0])
 
-    def test_caller_scale_is_also_undone(self):
-        result, _ = self.run_ocr((1000, 400, 1200, 500), scale=2, contrast=True)
-        self.assertEqual(result['words'][0]['box'], [1005.0, 402.5, 1020.0, 407.5])
+    def test_caller_scale_is_not_double_upscaled(self):
+        from PIL import Image
+        sizes = []
+        done = subprocess.CompletedProcess([], 0, stdout=TSV, stderr='')
+        def fake_run(command, **kwargs):
+            with Image.open(command[1]) as image:
+                sizes.append(image.size)
+            return done
+        with mock.patch.object(ocr, 'ocr_backend', return_value='tesseract'), \
+                mock.patch('shutil.which', return_value='/usr/bin/tesseract'), \
+                mock.patch.object(ocr.subprocess, 'run', side_effect=fake_run):
+            result2 = ocr.read_ui_text(self.rgb, (1000, 400, 1200, 500), scale=2, contrast=True)
+            result3 = ocr.read_ui_text(self.rgb, (1000, 400, 1200, 500), scale=3, contrast=True)
+        # scale=2 stays at 2x (400x200), never 4x; scale=3 uses 3x (600x300).
+        self.assertEqual(sizes, [(400, 200), (600, 300)])
+        self.assertEqual(result2['words'][0]['box'], [1010.0, 405.0, 1040.0, 415.0])
+        self.assertEqual(result3['words'][0]['box'], [1000 + 20/3, 400 + 10/3, 1000 + 80/3, 400 + 30/3])
 
     def test_missing_tesseract_refuses(self):
         with mock.patch.object(ocr, 'ocr_backend', return_value='tesseract'), mock.patch('shutil.which', return_value=None):

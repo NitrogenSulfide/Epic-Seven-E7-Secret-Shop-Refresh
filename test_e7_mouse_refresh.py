@@ -1452,6 +1452,61 @@ class NativeEngineTests(unittest.TestCase):
             app._confirm('refresh',shop())
         app.mouse.click.assert_called_once()
 
+    def test_shop_returning_on_post_deadline_recheck_is_accepted(self):
+        # Shop closes right at the 5 s boundary: every poll inside the loop
+        # sees the dialog, then _same_confirmation_open's fresh capture sees
+        # the returned shop. Must accept it instead of stopping with OK scores.
+        app=self.make_engine()
+        app.read_confirmation_text=lambda rgb:'Use Skystone to refresh? Cancel Confirm' if rgb[700,1100,1]==110 else ''
+        frames=iter([dialog(),dialog(),dialog(),shop()])
+        app.mouse.screenshot.side_effect=lambda:Image.fromarray(next(frames))
+        app.navigation.shop_visible.side_effect=lambda frame:int(frame[350,700])!=90
+        # 0: confirm deadline, 0: while<5, 0: confirm click _last_tap,
+        # 1: return deadline (6), 2: while<6 (poll 1 sees dialog), 7: loop exits -> _same_confirmation_open sees shop.
+        clock=iter([0,0,0,1,2,7,7,7])
+        with patch('e7_mouse_refresh.time.sleep'),patch('e7_mouse_refresh.time.monotonic',side_effect=lambda:next(clock)):
+            self.assertTrue(app._confirm('refresh',shop()))
+        app.mouse.click.assert_called_once()
+        self.assertIsNone(app._confirm_sent)
+
+    def test_shop_returning_after_pause_during_post_deadline_recheck_still_stops(self):
+        # Codex P2: if a focus/pointer pause occurred during the post-deadline
+        # recheck (e.g., user dismissed a stuck dialog), do not count Confirm as verified.
+        app=self.make_engine();app.mouse.pause_revision=0
+        app.read_confirmation_text=lambda rgb:'Use Skystone to refresh? Cancel Confirm' if rgb[700,1100,1]==110 else ''
+        shot=[0]
+        def capture():
+            shot[0]+=1
+            if shot[0]==4:
+                app.mouse.pause_revision+=1
+                return Image.fromarray(shop())
+            return Image.fromarray(dialog())
+        app.mouse.screenshot.side_effect=capture
+        app.navigation.shop_visible.side_effect=lambda frame:int(frame[350,700])!=90
+        clock=iter([0,0,0,1,2,7,7,7])
+        with patch('e7_mouse_refresh.time.sleep'),patch('e7_mouse_refresh.time.monotonic',side_effect=lambda:next(clock)), \
+                self.assertRaisesRegex(MouseStopped,'shop did not return after confirmation'):
+            app._confirm('refresh',shop())
+        app.mouse.click.assert_called_once()
+        self.assertEqual(app._confirm_sent,('refresh',None))
+
+    def test_shop_return_loop_skips_dialog_ocr_while_shop_is_not_visible(self):
+        # Checking shop_visible before confirmation_button avoids spawning
+        # Tesseract on every poll while the dialog is still up / closing.
+        app=self.make_engine()
+        app.read_confirmation_text=lambda rgb:'Use Skystone to refresh? Cancel Confirm'
+        frames=iter([dialog(),dialog(),dialog(),dialog(),dialog(),shop()])
+        app.mouse.screenshot.side_effect=lambda:Image.fromarray(next(frames))
+        app.navigation.shop_visible.side_effect=lambda frame:int(frame[350,700])!=90
+        import e7_shop_flow
+        real_btn=e7_shop_flow.confirmation_button
+        with patch('e7_shop_flow.confirmation_button',side_effect=real_btn) as btn, \
+                patch('e7_mouse_refresh.time.sleep'),patch('e7_mouse_refresh.time.monotonic',side_effect=itertools.count(0,.1)):
+            self.assertTrue(app._confirm('refresh',shop()))
+        # Only 3 calls: initial dialog read, fresh-capture validation, and the
+        # single returned-shop check (none on the 3 intermediate dimmed frames).
+        self.assertEqual(btn.call_count,3)
+
     def test_dialog_already_open_before_refresh_is_named_in_the_stop(self):
         app=self.make_engine()
         app.read_confirmation_text=lambda rgb:'Use Skystone to refresh? Cancel Confirm' if rgb[700,1100,1]==110 else ''

@@ -177,11 +177,11 @@ def _tesseract_ocr(path, *, upscale=TESSERACT_SCALE):
     program = shutil.which('tesseract')
     if program is None:
         raise ValueError('Tesseract OCR is not installed (Debian/Ubuntu/Mint: tesseract-ocr). No confirmation click sent.')
-    with Image.open(path) as image:
-        gray = image.convert('L')
-        if upscale != 1:
-            gray = gray.resize((gray.width*upscale,gray.height*upscale),Image.Resampling.BICUBIC)
-        gray.save(path)
+    if upscale != 1:
+        with Image.open(path) as image:
+            gray = image.convert('L')
+            gray = gray.resize((round(gray.width*upscale),round(gray.height*upscale)),Image.Resampling.BICUBIC)
+            gray.save(path, compress_level=1)
     child = subprocess.run([program,str(path),'stdout','--psm','11','-l','eng','tsv'],
                            capture_output=True,text=True,encoding='utf-8',timeout=20)
     if child.returncode:
@@ -220,17 +220,25 @@ def read_ui_text(rgb, region, *, scale=1, contrast=False):
 def _read_ui_text(rgb, region, *, scale=1, contrast=False):
     # Only this temporary crop is removed on exit; no runtime captures/settings
     # are read, moved or deleted. The text is kept in memory and not logged.
+    backend = ocr_backend()
+    # Tesseract needs at least TESSERACT_SCALE for small UI text, but caller
+    # scale=2 reads must not double-upscale to 4x or save the PNG twice.
+    target_scale = max(scale, TESSERACT_SCALE) if backend == 'tesseract' else scale
     with tempfile.TemporaryDirectory(prefix='e7-confirm-') as temp:
         path = Path(temp)/'dialog.png'
         left,top,right,bottom = region
         crop = Image.fromarray(rgb[top:bottom,left:right])
         if contrast:
-            crop = ImageOps.autocontrast(crop.convert('L')).convert('RGB')
-        if scale != 1:
-            crop = crop.resize((crop.width*scale,crop.height*scale),Image.Resampling.BICUBIC)
-        crop.save(path)
+            crop = ImageOps.autocontrast(crop.convert('L'))
+            if backend == 'windows':
+                crop = crop.convert('RGB')
+        elif backend == 'tesseract':
+            crop = crop.convert('L')
+        if target_scale != 1:
+            crop = crop.resize((round(crop.width*target_scale),round(crop.height*target_scale)),Image.Resampling.BICUBIC)
+        crop.save(path, compress_level=1)
         try:
-            result = _windows_ocr(path) if ocr_backend() == 'windows' else _tesseract_ocr(path)
+            result = _windows_ocr(path) if backend == 'windows' else _tesseract_ocr(path, upscale=1)
         except subprocess.TimeoutExpired:
             raise ValueError('Text recognition timed out. No confirmation click sent.') from None
         except json.JSONDecodeError:
@@ -239,7 +247,7 @@ def _read_ui_text(rgb, region, *, scale=1, contrast=False):
         result['text'] = str(result['text']).lower()
         size = (crop.width,crop.height)
         result['words'] = [dict(text=str(word['text']).lower(),
-            box=[value/scale+offset for value,offset in
+            box=[value/target_scale+offset for value,offset in
                  zip(level_box(word['box'],result.get('angle'),size),(left,top,left,top))])
             for word in result.get('words',[])]
         return result

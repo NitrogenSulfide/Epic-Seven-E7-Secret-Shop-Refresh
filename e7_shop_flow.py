@@ -1124,7 +1124,7 @@ class ObservedShopFlow:
                 frame = self.takeScreenshot()
                 if self._capture_resumed:
                     deadline = time.monotonic()+5
-                if confirmation_button(self._rgb,operation,before) is None and self.navigation.shop_visible(frame):
+                if self.navigation.shop_visible(frame) and confirmation_button(self._rgb,operation,before) is None:
                     self._confirm_sent = None  # seen; the caller counts it
                     return True
                 self._trace_retry()
@@ -1142,10 +1142,21 @@ class ObservedShopFlow:
                                    +self._shop_return_failure_detail(operation))
             retried = True
             paused = click_revision is not None and self._pause_revision() != click_revision
+            recheck_revision = self._pause_revision()
             box = self._same_confirmation_open(operation,before,clicked)
             if not self.loop_active:
                 return False
             if box is None:
+                # _same_confirmation_open took a fresh capture after the 5 s
+                # deadline; if the shop finished returning on that frame without
+                # a pause during the recheck, accept it.
+                recheck_paused = self._capture_resumed or (
+                    recheck_revision is not None and self._pause_revision() != recheck_revision)
+                if (not recheck_paused
+                        and self.navigation.shop_visible(cv2.cvtColor(self._rgb,cv2.COLOR_RGB2GRAY))
+                        and confirmation_button(self._rgb,operation,before) is None):
+                    self._confirm_sent = None  # seen; the caller counts it
+                    return True
                 raise MouseStopped('The shop did not return after confirmation. Stopped before another action.'
                                    +self._shop_return_failure_detail(operation))
             if paused:
@@ -1173,11 +1184,11 @@ class ObservedShopFlow:
         Any pointer pause or Stop on the way gives up: what happened during a
         pause is unknown, so the dialog may not be the one that was clicked."""
         self.takeScreenshot()
-        prior = self._rgb.copy()
-        first = confirmation_button(prior,operation,before)
+        first = confirmation_button(self._rgb,operation,before)
         if (self._capture_resumed or not self.loop_active or first is None or any(abs(a-b)>8 for a,b in zip(first,clicked))
-                or not confirmation_matches(self.read_confirmation_text(prior),operation,self._item_name)):
+                or not confirmation_matches(self.read_confirmation_text(self._rgb),operation,self._item_name)):
             return None
+        prior = self._rgb.copy()
         self._poll_wait(operation+' confirm recheck')
         if not self.loop_active:
             return None
