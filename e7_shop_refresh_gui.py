@@ -48,7 +48,8 @@ from e7_connection import check_connection, ConnectionCheck, endpoint_key
 from e7_windows_capture import WindowsCapture
 from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_DIR_VARIABLE, needs_import_choice,
                           find_older_installs, default_search_roots, record_fresh_start, import_older_install,
-                          has_user_data, ImportRefused, default_data_directory)
+                          has_user_data, ImportRefused, default_data_directory, DATA_DIR_OPTION,
+                          pin_data_directory)
 import e7_window_state as window_state
 import e7_system_theme as system_theme
 import e7_retention as retention
@@ -3433,7 +3434,8 @@ class RefreshGui(tk.Tk):
         if self.save_settings(settings) is None:
             return
         try:
-            restart_as_administrator(APP_DIR, parent=self.winfo_id())
+            # Pinned: an administrator account other than this user's would open its own folder.
+            restart_as_administrator(APP_DIR, parent=self.winfo_id(), data_directory=DATA_DIR)
         except ElevationCancelled as error:
             self._set_connection_warning(str(error) + t('startup.elevation_retry'), reveal=True)
             return
@@ -4680,7 +4682,10 @@ def main(argv=None, *, _keep_crash_hooks_on_error=False):
     parser.add_argument('--verify', action='store_true', help=t('startup.cli_verify'))
     parser.add_argument('--verification-report', metavar='FILE', help=t('startup.cli_verification_report'))
     parser.add_argument('--wait-for-instance', action='store_true', help=t('startup.cli_wait_for_instance'))
+    # Set by the administrator restart; not a player option, so no translated help.
+    parser.add_argument(DATA_DIR_OPTION, metavar='FOLDER', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    pin_data_directory(args.data_dir)
     location = None
     events = []
     try:

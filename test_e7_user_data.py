@@ -901,6 +901,28 @@ class ImportTests(unittest.TestCase):
         self.assertFalse(data.needs_import_choice(location))
 
 
+class PinDataDirectoryTests(unittest.TestCase):
+    def test_pin_sets_an_absolute_environment_value_used_by_the_default(self):
+        environ = {'E7_DATA_DIR': '/elsewhere', 'LOCALAPPDATA': r'C:\Users\Admin\AppData\Local'}
+        with tempfile.TemporaryDirectory() as folder:
+            pinned = data.pin_data_directory(str(Path(folder) / 'settings'), environ)
+            self.assertTrue(pinned.is_absolute())
+            self.assertEqual(environ['E7_DATA_DIR'], str(pinned))
+            self.assertEqual(data.default_data_directory(environ, os_name='nt'), pinned)
+
+    def test_relative_pin_is_made_absolute_against_the_current_folder(self):
+        environ = {}
+        pinned = data.pin_data_directory('relative settings', environ)
+        self.assertEqual(pinned, Path('relative settings').absolute())
+        self.assertEqual(environ['E7_DATA_DIR'], str(pinned))
+
+    def test_empty_or_missing_value_changes_nothing(self):
+        for value in (None, '', '   '):
+            environ = {'E7_DATA_DIR': 'kept'}
+            self.assertIsNone(data.pin_data_directory(value, environ))
+            self.assertEqual(environ, {'E7_DATA_DIR': 'kept'})
+
+
 class GuiWiringTests(unittest.TestCase):
     def setUp(self):
         import e7_shop_refresh_gui as gui
@@ -958,6 +980,35 @@ class GuiWiringTests(unittest.TestCase):
         self.run_main(observed)
         self.offer.assert_called_once_with(self.data)
         self.assertEqual(observed, [['Imported settings and history from somewhere.']])
+
+    def test_data_dir_option_from_the_administrator_restart_wins_over_the_environment(self):
+        # UAC approved with another administrator account: that account's E7_DATA_DIR or
+        # LOCALAPPDATA must not replace the folder the restart pinned.
+        other = self.root / 'admin account data'
+        self.data.mkdir()
+        (self.data / 'ShopRefreshGUI.ini').write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
+        seen = {}
+        gui = self.gui
+
+        class FakeGui:
+            def __init__(self):
+                seen['data'], seen['environ'] = gui.DATA_DIR, os.environ.get('E7_DATA_DIR')
+
+            def finish_update_handover(self):
+                pass
+
+            def schedule_update_check(self):
+                pass
+
+            def mainloop(self):
+                pass
+
+        with patch.dict(os.environ, {'E7_DATA_DIR': str(other)}), patch.object(gui, 'RefreshGui', FakeGui):
+            self.assertEqual(gui.main(['--engine-dir', str(self.engine), '--data-dir', str(self.data)]), 0)
+        self.assertEqual(Path(seen['data']), self.data.absolute())
+        self.assertEqual(seen['environ'], str(self.data.absolute()))  # the engine and later restarts agree
+        self.assertFalse(other.exists())
+        self.offer.assert_not_called()
 
     def test_migration_from_own_runtime_does_not_ask(self):
         self.run_main()

@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 from e7_elevation import (ElevationCancelled, ShellExecuteInfo,
                           restart_as_administrator, restart_command)
+from e7_user_data import DATA_DIR_OPTION
 
 
 class ElevationTests(unittest.TestCase):
@@ -34,6 +35,33 @@ class ElevationTests(unittest.TestCase):
                 self.assertEqual(command[1], subprocess.list2cmdline(
                     [str(script), '--engine-dir', str(root/'runtime')]))
                 self.assertEqual(command[2], str(script.parent))
+
+    def test_restart_pins_the_settings_folder_for_another_administrator_account(self):
+        with tempfile.TemporaryDirectory(prefix='E7 日本語 ') as folder:
+            executable = Path(folder) / 'E7 Secret Shop Refresh.exe'
+            runtime, data = Path(folder) / 'runtime', Path(folder) / 'Natto data'
+            command = restart_command(runtime, executable=executable, frozen=True, data_directory=data,
+                                      wait_for_instance=True)
+            self.assertEqual(command[1], subprocess.list2cmdline(
+                ['--engine-dir', str(runtime.resolve()), DATA_DIR_OPTION, str(data.absolute()),
+                 '--wait-for-instance']))
+            self.assertNotIn(DATA_DIR_OPTION, restart_command(runtime, executable=executable, frozen=True)[1])
+
+    def test_administrator_restart_passes_the_data_folder_to_runas(self):
+        captured = []
+
+        def execute(pointer):
+            captured.append(ctypes.cast(pointer, ctypes.POINTER(ShellExecuteInfo)).contents.lpParameters)
+            return True
+        shell, kernel = Mock(), Mock()
+        shell.ShellExecuteExW.side_effect = execute
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder) / 'user data'
+            restart_as_administrator(Path(folder) / 'runtime', shell=shell, kernel=kernel,
+                                     last_error=lambda: 0, data_directory=data)
+        self.assertEqual(len(captured), 1)
+        self.assertIn(subprocess.list2cmdline([DATA_DIR_OPTION, str(data.absolute())]), captured[0])
+        self.assertIn('--wait-for-instance', captured[0])
 
     def launch(self, callback, error=0):
         shell, kernel = Mock(), Mock()
