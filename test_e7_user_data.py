@@ -916,6 +916,24 @@ class PinDataDirectoryTests(unittest.TestCase):
         self.assertEqual(pinned, Path('relative settings').absolute())
         self.assertEqual(environ['E7_DATA_DIR'], str(pinned))
 
+    def test_a_pinned_folder_named_like_a_variable_is_never_expanded(self):
+        # The elevated account may define these; the folder name is literal text.
+        for name in ('$E7_WAVE2_USER', '%E7_WAVE2_USER%', '~settings'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                literal = Path(folder) / name / 'settings'
+                environ = {'E7_WAVE2_USER': 'other-account', 'HOME': '/home/other'}
+                with patch.dict(os.environ, environ):
+                    pinned = data.pin_data_directory(str(literal), environ)
+                    self.assertEqual(pinned, literal)
+                    self.assertEqual(environ['E7_DATA_DIR_LITERAL'], '1')
+                    for os_name in ('nt', 'posix'):  # the engine, a language restart, an update handover
+                        self.assertEqual(data.default_data_directory(environ, os_name=os_name), literal)
+
+    def test_a_user_set_folder_still_expands_variables(self):
+        environ = {'E7_DATA_DIR': '$E7_WAVE2_BASE/settings', 'E7_WAVE2_BASE': '/srv/e7'}
+        with patch.dict(os.environ, environ):
+            self.assertEqual(data.default_data_directory(environ, os_name='posix'), Path('/srv/e7/settings'))
+
     def test_empty_or_missing_value_changes_nothing(self):
         for value in (None, '', '   '):
             environ = {'E7_DATA_DIR': 'kept'}
@@ -1009,6 +1027,31 @@ class GuiWiringTests(unittest.TestCase):
         self.assertEqual(seen['environ'], str(self.data.absolute()))  # the engine and later restarts agree
         self.assertFalse(other.exists())
         self.offer.assert_not_called()
+
+    def test_data_dir_option_with_a_variable_like_folder_name_opens_that_folder(self):
+        literal = self.root / '$E7_WAVE2_USER' / 'data'
+        literal.mkdir(parents=True)
+        (literal / 'ShopRefreshGUI.ini').write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
+        seen = {}
+        gui = self.gui
+
+        class FakeGui:
+            def __init__(self):
+                seen['data'] = gui.DATA_DIR
+
+            def finish_update_handover(self):
+                pass
+
+            def schedule_update_check(self):
+                pass
+
+            def mainloop(self):
+                pass
+
+        with patch.dict(os.environ, {'E7_WAVE2_USER': 'other-account'}), patch.object(gui, 'RefreshGui', FakeGui):
+            self.assertEqual(gui.main(['--engine-dir', str(self.engine), '--data-dir', str(literal)]), 0)
+            self.assertEqual(os.environ['E7_DATA_DIR'], str(literal))
+        self.assertEqual(Path(seen['data']), literal)
 
     def test_migration_from_own_runtime_does_not_ask(self):
         self.run_main()

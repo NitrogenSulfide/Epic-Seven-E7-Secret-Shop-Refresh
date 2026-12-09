@@ -4724,13 +4724,14 @@ def main(argv=None, *, _keep_crash_hooks_on_error=False):
     # Set by the administrator restart; not a player option, so no translated help.
     parser.add_argument(DATA_DIR_OPTION, metavar='FOLDER', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    pin_data_directory(args.data_dir)
+    pinned_data = pin_data_directory(args.data_dir)
     location = None
     events = []
     try:
         configure_engine_directory(resolve_engine_directory(args.engine_dir))
         if not args.verify:  # the offline check never creates or migrates user data
-            location = prepare_data_directory(APP_DIR)
+            # A pinned folder goes in as a Path, never back through environment expansion.
+            location = prepare_data_directory(APP_DIR, pinned_data)
             events = list(location.events)
         if args.verify:
             from e7_appearance import Image
