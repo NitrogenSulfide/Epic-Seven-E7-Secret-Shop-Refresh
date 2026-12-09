@@ -153,6 +153,66 @@ class ImportDialogTests(unittest.TestCase):
             self.assertNotEqual(pt, key)
             self.assertNotEqual(en, pt)
 
+    def test_grab_when_viewable_bounds_wait_when_x11_never_maps(self):
+        class FakeUnmappedWindow:
+            def __init__(self):
+                self.grabbed = False
+                self.updates = 0
+                self.tk = self
+
+            def call(self, *args):
+                return 'x11'
+
+            def state(self):
+                return 'normal'
+
+            def winfo_viewable(self):
+                return False
+
+            def winfo_exists(self):
+                return True
+
+            def update(self):
+                self.updates += 1
+
+            def grab_set(self):
+                self.grabbed = True
+
+        fake = FakeUnmappedWindow()
+        result = import_dialog._grab_when_viewable(fake, timeout=0.05, step=0.01)
+        self.assertFalse(result)
+        self.assertFalse(fake.grabbed)
+        self.assertGreater(fake.updates, 0)
+
+    def test_grab_when_viewable_handles_window_destroyed_during_update(self):
+        class ClosingWindow:
+            def __init__(self):
+                self.alive = True
+                self.grabbed = False
+                self.tk = self
+
+            def call(self, *args):
+                return 'x11'
+
+            def state(self):
+                return 'normal'
+
+            def winfo_viewable(self):
+                return False
+
+            def winfo_exists(self):
+                return self.alive
+
+            def update(self):
+                self.alive = False
+
+            def grab_set(self):
+                self.grabbed = True
+
+        closing = ClosingWindow()
+        self.assertFalse(import_dialog._grab_when_viewable(closing, timeout=0.2, step=0.01))
+        self.assertFalse(closing.grabbed)
+
 
 if __name__ == '__main__':
     unittest.main()

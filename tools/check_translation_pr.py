@@ -61,11 +61,13 @@ CONVERSIONS = {None, 's', 'r', 'a'}
 
 # Paths a Gold-cap or translation PR has no reason to touch (matched lower-case).
 SENSITIVE = [
-    '.github/*', '*.ps1', '*.sh', '*.cmd', '*.bat', '*.cs', '*.exe', '*.dll', '*.ico',
-    '*.png', '*.gif', '*.jpg', '*.wav', '*.spec', '*.pth', '*.pyw', '*.vbs', '*.toml',
+    '.github/*', '*.ps1', '*.sh', '*.cmd', '*.bat', '*.cs', '*.c', '*.h', '*.exe', '*.dll',
+    '*.ico', '*.png', '*.gif', '*.jpg', '*.wav', '*.spec', '*.pth', '*.pyw', '*.vbs', '*.toml',
     '*.cfg', '*.ini', 'adb-assets/*', 'assets/*', 'e7_gui_assets/*', 'release/*',
     '*requirements*.txt', '*.gitignore', '*.gitattributes', '.gitmodules', 'version',
     'license', 'upstream.md', 'build_*', 'tools/*', '.review-*', 'makefile',
+    'e7_update_install.py', 'e7_signature.py', 'e7adbshoprefresh.py',
+    'agents.md', '*/agents.md', 'claude.md', '*/claude.md', '.claude/*', '*/.claude/*',
 ]
 
 # English text the GUI recognises by its wording. If one of these ends up in
@@ -222,6 +224,12 @@ def check_files(repo, base, head, report):
                            'a normal PR should not touch it.')
         elif any(ord(c) > 127 or c in '"\\' for c in path):
             report.problem(f'{path}: {label}. Unusual characters in the file name.')
+        elif path.lower().endswith('.py') and path not in GUI_FILES and path not in NEW_CODE_FILES:
+            if path.lower().startswith('test_') and '/' not in path:
+                report.read(f'{path}: {label}. Test file; read it in full before running tests.')
+            else:
+                report.problem(f'{path}: {label}. Non-GUI Python file; a normal translation PR '
+                               'should not touch it.')
         else:
             report.note(f'{path}: {label}')
     return files
