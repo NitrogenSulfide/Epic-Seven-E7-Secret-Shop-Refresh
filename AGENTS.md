@@ -66,6 +66,9 @@ Quick rounds and release candidates have different gates (owner decision 2026-11
   tools/run_tests_hidden_desktop.py (about 1-2 min), plus screenshots for any visual change.
   The owner tries GUI-only changes from source through a local dev launcher (no build);
   engine changes, elevation-sensitive behaviour and packaging need a real build.
+- Before a branch merges: `python tools/premerge.py` (diff check, compileall, the picked tests
+  under Xvfb or the hidden desktop); `--full` runs every module. GitHub Actions
+  (.github/workflows/tests.yml) runs `premerge.py origin/main --full` on Ubuntu and Windows.
 - Release candidate: the full suite in parallel (`python tools/run_tests_parallel.py -j 8`,
   about 5 min; slow modules are split per test), a signed build, and the review tiers in
   full, including Codex where required.

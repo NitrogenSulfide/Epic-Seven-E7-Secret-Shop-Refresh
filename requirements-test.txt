@@ -1,0 +1,8 @@
+# Packages the automated test suite imports on Windows (Python 3.13), pinned to
+# the same runtime versions as engine-build-requirements.txt. Linux CI and
+# local Linux runs use requirements-linux.txt instead (adds python-xlib).
+# Tkinter and Tesseract are not pip packages.
+numpy==2.2.6
+opencv-python==4.11.0.86
+Pillow==11.3.0
+keyboard==0.13.5
