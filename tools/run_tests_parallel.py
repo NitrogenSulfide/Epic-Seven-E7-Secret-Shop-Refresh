@@ -49,7 +49,8 @@ sys.path[0] = os.path.dirname(os.path.abspath(path))  # as for python path
 try:
     runpy.run_path(path, run_name='__main__')
 except unittest.SkipTest as error:
-    print(f'E7SCRIPTSKIP {{token}} {{error}}', flush=True)
+    reason = ' '.join(str(error).split())  # one line, whatever line breaks the message holds
+    print(f'E7SCRIPTSKIP {{token}} {{reason}}', flush=True)
     sys.exit({SCRIPT_SKIPPED})
 '''
 

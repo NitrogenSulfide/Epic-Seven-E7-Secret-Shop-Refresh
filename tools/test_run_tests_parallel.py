@@ -27,6 +27,11 @@ class ScriptSkipTests(unittest.TestCase):
             "import unittest\ndef main():\n    raise unittest.SkipTest('')\nif __name__ == '__main__':\n    main()\n")
         self.assertEqual((code, output), (0, 'SKIPPED (skipped)'))
 
+    def test_a_skiptest_with_line_breaks_in_its_message_is_still_a_skip(self):
+        _name, code, _seconds, output = self.run_script(
+            "import unittest\nraise unittest.SkipTest('line1\\nline2\\r\\nline3\\u2028line4\\n')\n")
+        self.assertEqual((code, output), (0, 'SKIPPED (line1 line2 line3 line4)'))
+
     def test_an_assertion_that_mentions_skiptest_still_fails(self):
         _name, code, _seconds, output = self.run_script(
             "error = AssertionError('layout failed')\n"
