@@ -3075,7 +3075,13 @@ class RefreshGui(tk.Tk):
         try:
             settings = settings or self._settings()
             parser = configparser.ConfigParser()
-            parser.read(CONFIG_FILE)
+            try:
+                # read_file, not read: read() swallows open errors (a file locked for a
+                # moment), and the parser written back would erase tap_jitter and the rest.
+                with CONFIG_FILE.open(encoding='utf-8-sig') as fh:
+                    parser.read_file(fh)
+            except FileNotFoundError:
+                pass  # first save: the full file is written below
             if not parser.has_section("Settings"):
                 parser.add_section("Settings")
             parser["Settings"].update({"tap_sleep": str(settings.tap_sleep), "budget": str(settings.budget), "stop_refresh_key": settings.stop_key, "random_offset": str(settings.random_offset)})

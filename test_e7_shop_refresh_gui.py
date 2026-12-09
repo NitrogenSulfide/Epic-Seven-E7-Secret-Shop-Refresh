@@ -402,6 +402,33 @@ class GuiTests(unittest.TestCase):
         self.assertIn('budget = 750', self.config.read_text())
         self.app = gui.RefreshGui(); self.app.withdraw()  # tearDown destroys it
 
+    def test_save_settings_keeps_other_keys_and_never_truncates_on_a_failed_read(self):
+        # A BOM file (Notepad) with keys and a section the GUI does not own.
+        self.config.write_text('﻿[Settings]\ntap_jitter = 0.07\nbudget = 120\n\n[Engine]\nkeep = yes\n',
+                               encoding='utf-8')
+        self.app.budget.set('450')
+        with patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNotNone(self.app.save_settings())
+        error.assert_not_called()
+        parser = configparser.ConfigParser()
+        parser.read(self.config, encoding='utf-8')
+        self.assertEqual(parser.get('Settings', 'tap_jitter'), '0.07')
+        self.assertEqual(parser.get('Settings', 'budget'), '450')
+        self.assertEqual(parser.get('Engine', 'keep'), 'yes')
+        # Locked for a moment (antivirus, the engine rewriting it): report it and leave the file alone.
+        before = self.config.read_bytes()
+        real_open = Path.open
+        def locked(path, *args, **kwargs):
+            if path == gui.CONFIG_FILE and 'w' not in (args[0] if args else kwargs.get('mode', 'r')):
+                raise PermissionError('locked')
+            return real_open(path, *args, **kwargs)
+        self.app.budget.set('600')
+        with patch.object(Path, 'open', locked), patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNone(self.app.save_settings())
+        error.assert_called_once()
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(self.config.with_suffix('.ini.tmp').exists())
+
     def test_friendship_toggle_persists_and_reports_current_points(self):
         self.assertFalse(self.app.buy_friendship.get())
         self.app.buy_friendship.set(True)
