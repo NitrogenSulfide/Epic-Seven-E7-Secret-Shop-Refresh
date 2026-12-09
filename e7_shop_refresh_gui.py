@@ -908,17 +908,50 @@ class RefreshGui(tk.Tk):
     def _dp(self, value):
         return max(1, round(value * self.ui_scale))
 
-    def _screen_work_area(self):
+    def _screen_work_area(self, rect=None):
+        """(left, top, width, height) to fit windows into.
+
+        On Linux, the monitor showing most of rect (default: this window, or its
+        saved spot before it is shown), else the one under the pointer: Tk's
+        screen size there spans every monitor, dead zones beside a shorter one
+        included. The whole screen when RandR cannot say (Xvfb without RandR).
+        """
         if os.name == "nt":
             try:
                 import ctypes
                 from ctypes import wintypes
-                rect = wintypes.RECT()
-                if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
-                    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+                work = wintypes.RECT()
+                if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):
+                    return work.left, work.top, work.right - work.left, work.bottom - work.top
             except (AttributeError, OSError):
                 pass
+        else:
+            area = window_state.pick_work_area(window_state.x11_monitor_work_areas(),
+                                               rect=rect or self._window_rect(), point=self._pointer_position())
+            if area is not None:
+                return area[0], area[1], area[2] - area[0], area[3] - area[1]
         return 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+
+    def _window_rect(self):
+        """(left, top, right, bottom) of this window on screen, or of its saved spot while hidden; or None."""
+        try:
+            if self.winfo_ismapped():
+                x, y = self.winfo_rootx(), self.winfo_rooty()
+                return x, y, x + self.winfo_width(), y + self.winfo_height()
+        except tk.TclError:
+            return None
+        parsed = window_state.parse_geometry(getattr(self, '_window_geometry', ''))
+        if parsed is None:
+            return None
+        width, height, x, y = parsed
+        return x, y, x + width, y + height
+
+    def _pointer_position(self):
+        try:
+            x, y = self.winfo_pointerxy()
+        except tk.TclError:
+            return None
+        return None if (x, y) == (-1, -1) else (x, y)  # -1, -1: the pointer is on another screen
 
     def _fit_initial_window(self):
         left, top, screen_width, screen_height = self._screen_work_area()

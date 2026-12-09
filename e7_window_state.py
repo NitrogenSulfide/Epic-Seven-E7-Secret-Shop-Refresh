@@ -91,6 +91,101 @@ def monitor_work_area_for_rect(rect, *, api=None, os_name=None):
         return None
 
 
+def _overlap_area(rect, area):
+    width = min(rect[2], area[2]) - max(rect[0], area[0])
+    height = min(rect[3], area[3]) - max(rect[1], area[1])
+    return width * height if width > 0 and height > 0 else 0
+
+
+def pick_work_area(work_areas, *, rect=None, point=None):
+    """The (left, top, right, bottom) area showing most of rect, else the one under point, else the first.
+
+    With rect given and on no area, the point decides; None only for an empty list.
+    """
+    areas = [tuple(area) for area in work_areas or ()]
+    if not areas:
+        return None
+    if rect is not None:
+        best = max(areas, key=lambda area: _overlap_area(rect, area))
+        if _overlap_area(rect, best):
+            return best
+    if point is not None:
+        x, y = point
+        for area in areas:
+            if area[0] <= x < area[2] and area[1] <= y < area[3]:
+                return area
+    return areas[0]
+
+
+def _net_work_area(display, root):
+    """The window manager's _NET_WORKAREA for the current desktop (panels left out), or None."""
+    from Xlib import X
+    prop = root.get_full_property(display.intern_atom('_NET_WORKAREA'), X.AnyPropertyType)
+    values = list(getattr(prop, 'value', None) or ())
+    if len(values) < 4:
+        return None
+    desktop = root.get_full_property(display.intern_atom('_NET_CURRENT_DESKTOP'), X.AnyPropertyType)
+    index = int(desktop.value[0]) if desktop is not None and len(desktop.value) else 0
+    if len(values) < 4 * (index + 1):
+        index = 0
+    x, y, width, height = (int(value) for value in values[4 * index:4 * index + 4])
+    return x, y, x + width, y + height
+
+
+def x11_monitor_work_areas(display=None):
+    """[(left, top, right, bottom)] for each X11 monitor, from RandR; [] when unknown.
+
+    Linux has no per-monitor work area like Windows' rcWork: _NET_WORKAREA is one
+    rectangle over all monitors, so it trims a single monitor only. Mirrored
+    outputs count once. Never raises; [] means "use the whole screen".
+    """
+    try:
+        from Xlib import display as xdisplay
+    except ImportError:
+        return []
+    owned = display is None
+    try:
+        display = display or xdisplay.Display()
+    except Exception:  # no X server (Wayland without XWayland, a headless session)
+        return []
+    try:
+        root = display.screen().root
+        areas = []
+        if display.has_extension('RANDR'):
+            if hasattr(root, 'xrandr_get_monitors'):  # RandR 1.5
+                try:
+                    areas = [(m.x, m.y, m.x + m.width_in_pixels, m.y + m.height_in_pixels)
+                             for m in root.xrandr_get_monitors(is_active=True).monitors]
+                except Exception:
+                    areas = []
+            if not areas:
+                resources = root.xrandr_get_screen_resources()
+                for crtc in resources.crtcs:
+                    info = display.xrandr_get_crtc_info(crtc, resources.config_timestamp)
+                    if info.mode and info.width and info.height:
+                        areas.append((info.x, info.y, info.x + info.width, info.y + info.height))
+        areas = [area for area in dict.fromkeys(areas) if area[2] > area[0] and area[3] > area[1]]
+        if len(areas) == 1:
+            try:
+                work = _net_work_area(display, root)
+            except Exception:
+                work = None
+            if work is not None:
+                trimmed = (max(work[0], areas[0][0]), max(work[1], areas[0][1]),
+                           min(work[2], areas[0][2]), min(work[3], areas[0][3]))
+                if trimmed[2] - trimmed[0] >= MIN_VISIBLE_WIDTH and trimmed[3] - trimmed[1] >= MIN_VISIBLE_HEIGHT:
+                    areas = [trimmed]
+        return areas
+    except Exception:
+        return []
+    finally:
+        if owned:
+            try:
+                display.close()
+            except Exception:
+                pass
+
+
 def rect_overlaps_work_area(rect, work_area):
     """True when rect overlaps work_area sensibly and keeps its title bar reachable."""
     left, top, right, bottom = rect

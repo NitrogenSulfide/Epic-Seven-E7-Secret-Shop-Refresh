@@ -133,9 +133,9 @@ class CompactTracker:
         try:
             root.update_idletasks()
             size = (root.winfo_reqwidth(), root.winfo_reqheight())
-            work = root._screen_work_area() if hasattr(root, '_screen_work_area') else None
-            fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
+            fallback = self._work_area(target, size)
             placed = window_state.place_on_monitor(target, size, fallback_work_area=fallback) if target else None
+            fallback = self._work_area(self._saved['position'], size)
             if placed is None and target != self._saved['position'] and self._saved['position']:
                 # The saved bar spot is on a monitor that is gone: use the main window's spot.
                 placed = window_state.place_on_monitor(self._saved['position'], size, fallback_work_area=fallback)
@@ -151,6 +151,22 @@ class CompactTracker:
             return self._current_position()
         except (tk.TclError, TypeError, ValueError, IndexError):
             return None
+
+    def _work_area(self, position, size):
+        """(left, top, right, bottom) of the monitor a bar of size at position would sit on, or None.
+
+        Off Windows, the GUI picks that monitor itself (window_state only checks
+        Windows monitors), so a spot on a second monitor is kept.
+        """
+        root = self.root
+        if not hasattr(root, '_screen_work_area'):
+            return None
+        parsed = window_state.parse_position(position) if position else None
+        if parsed is None:
+            work = root._screen_work_area()
+        else:
+            work = root._screen_work_area((parsed[0], parsed[1], parsed[0] + size[0], parsed[1] + size[1]))
+        return (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
 
     def _move_to(self, position):
         """Set the window's position and confirm it.
@@ -185,8 +201,7 @@ class CompactTracker:
             return
         try:
             size = (self.root.winfo_width(), self.root.winfo_height())
-            work = self.root._screen_work_area() if hasattr(self.root, '_screen_work_area') else None
-            fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
+            fallback = self._work_area(current, size)
             clamped = window_state.place_on_monitor(current, size, fallback_work_area=fallback)
             if clamped is None:
                 return  # dragged off every monitor: keep the last good spot
