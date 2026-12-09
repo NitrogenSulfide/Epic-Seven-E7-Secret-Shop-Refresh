@@ -1991,6 +1991,11 @@ class RefreshGui(tk.Tk):
         content_selected = compact and self.notebook.select() != self.notebook.tabs()[0]
         for widget in (self.metrics, self.progress_frame):
             widget.grid_remove() if content_selected else widget.grid()
+        # A short window (1920 x 1080 at 200%) still squeezed History below two rows
+        # under the reminder banner; it returns with the Activity tab, and a
+        # problem that needs attention keeps its message in view.
+        hide_messages = condensed and content_selected and not critical_detail
+        self.session_messages.grid_remove() if hide_messages else self.session_messages.grid()
         self.right_panel.rowconfigure(4, minsize=self.table_rowheight*(2 if condensed else 3)+self._dp(55))
 
     def _play_session_sound(self, outcome):
