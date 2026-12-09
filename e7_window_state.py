@@ -210,7 +210,8 @@ def pick_restore_work_area(work_areas, geometry, *, min_size=(1, 1)):
     Like pick_work_area, the area showing most of the window wins, but only
     among areas where its title bar stays reachable: on a staggered seam the
     larger overlap can be the monitor that starts below the title bar. Use
-    pick_work_area to choose where to fit a new window.
+    pick_work_area to choose where to fit a new window. min_size is a
+    (width, height), or a function of a candidate area giving that area's own.
     """
     parsed = parse_geometry(geometry)
     if parsed is None:
@@ -219,7 +220,8 @@ def pick_restore_work_area(work_areas, geometry, *, min_size=(1, 1)):
     rect = (x, y, x + width, y + height)
     areas = sorted((tuple(area) for area in work_areas or ()), key=lambda area: -_overlap_area(rect, area))
     for area in areas:
-        if is_geometry_visible(geometry, min_size=min_size, fallback_work_area=area, os_name='posix'):
+        area_min = min_size(area) if callable(min_size) else min_size
+        if is_geometry_visible(geometry, min_size=area_min, fallback_work_area=area, os_name='posix'):
             return area
     return None
 

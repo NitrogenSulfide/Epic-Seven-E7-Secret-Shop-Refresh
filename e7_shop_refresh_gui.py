@@ -961,22 +961,34 @@ class RefreshGui(tk.Tk):
             return None
         return None if (x, y) == (-1, -1) else (x, y)  # -1, -1: the pointer is on another screen
 
+    def _window_sizes(self, area):
+        """(width, height, min_w, min_h) for a (left, top, right, bottom) work area."""
+        margin = self._dp(24)
+        width = min(self._dp(1500), area[2] - area[0] - margin * 2)
+        height = min(self._dp(940), area[3] - area[1] - margin * 2 - self._dp(32))
+        # Small work areas remain usable through scrolling rather than a minimum
+        # window size that extends beyond the monitor.
+        return width, height, min(self._dp(1100), width), min(self._dp(700), height)
+
     def _fit_initial_window(self):
         left, top, screen_width, screen_height = self._screen_work_area()
         margin = self._dp(24)
-        width = min(self._dp(1500), screen_width - margin * 2)
-        height = min(self._dp(940), screen_height - margin * 2 - self._dp(32))
-        # Small work areas remain usable through scrolling rather than a minimum
-        # window size that extends beyond the monitor.
-        min_w, min_h = min(self._dp(1100), width), min(self._dp(700), height)
-        self.minsize(min_w, min_h)
+        screen_area = (left, top, left + screen_width, top + screen_height)
+        width, height, min_w, min_h = self._window_sizes(screen_area)
         default_geometry = f"{width}x{height}+{left + (screen_width-width)//2}+{top + margin}"
         self._default_window_geometry = default_geometry
-        self._window_min_size = (min_w, min_h)
         saved_geometry = getattr(self, '_window_geometry', '')
         saved_maximized = bool(getattr(self, '_window_maximized', False))
-        work_area = self._restore_work_area(saved_geometry, (min_w, min_h),
-                                            (left, top, left + screen_width, top + screen_height))
+        # Each monitor gets the minimum size that fits it: a window restored onto a
+        # smaller monitor than Tk's pick must not keep the bigger one's minimum.
+        work_area = self._restore_work_area(saved_geometry, lambda area: self._window_sizes(area)[2:],
+                                            screen_area)
+        restore_min = self._window_sizes(work_area)[2:]
+        if saved_geometry and window_state.is_geometry_visible(
+                saved_geometry, min_size=restore_min, fallback_work_area=work_area):
+            min_w, min_h = restore_min
+        self.minsize(min_w, min_h)
+        self._window_min_size = (min_w, min_h)
         if saved_geometry and window_state.is_geometry_visible(
                 saved_geometry, min_size=(min_w, min_h), fallback_work_area=work_area):
             self.geometry(window_state.fit_geometry(saved_geometry, fallback_work_area=work_area))
@@ -992,6 +1004,8 @@ class RefreshGui(tk.Tk):
 
     def _restore_work_area(self, saved_geometry, min_size, work_area):
         """On Linux, the monitor where the saved window's title bar is reachable, else work_area.
+
+        min_size is a (width, height) or a function of a candidate work area giving one.
 
         Windows checks its own monitors inside window_state.
         """

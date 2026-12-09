@@ -129,10 +129,37 @@ class RestoreWorkAreaTests(unittest.TestCase):
         app._screen_work_area.return_value = (1200, 500, 1920, 1080)
         app._window_geometry, app._window_maximized = self.SAVED, False
         app._restore_work_area.side_effect = lambda *args: gui.RefreshGui._restore_work_area(app, *args)
+        app._window_sizes.side_effect = lambda area: gui.RefreshGui._window_sizes(app, area)
         with patch.object(gui.window_state, 'x11_monitor_work_areas', return_value=self.STAGGERED):
             gui.RefreshGui._fit_initial_window(app)
         app.geometry.assert_called_once_with('1200x900+0+100')
         self.assertEqual(app._window_geometry, self.SAVED)  # kept, not reset to the default
+
+    # An 800x600 monitor beside a bigger one that starts lower: Tk's pick is the big one,
+    # but only the small one shows the saved window's title bar.
+    SMALL, BIG = (0, 0, 800, 600), (800, 400, 2720, 1480)
+
+    def test_each_monitor_can_have_its_own_minimum_size(self):
+        self.assertIsNone(ws.pick_restore_work_area([self.SMALL, self.BIG], '780x540+10+10', min_size=(1100, 700)))
+        own = {self.SMALL: (752, 520), self.BIG: (1100, 700)}
+        self.assertEqual(ws.pick_restore_work_area([self.SMALL, self.BIG], '780x540+10+10',
+                                                   min_size=own.__getitem__), self.SMALL)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows checks its own monitors')
+    def test_restoring_onto_a_smaller_monitor_uses_that_monitors_minimum_size(self):
+        import e7_shop_refresh_gui as gui
+        app = Mock()
+        app._dp.side_effect = lambda value: value
+        app._screen_work_area.return_value = (800, 400, 1920, 1080)  # Tk's pick: the big monitor
+        app._window_geometry, app._window_maximized = '1150x750+500+50', False
+        app._restore_work_area.side_effect = lambda *args: gui.RefreshGui._restore_work_area(app, *args)
+        app._window_sizes.side_effect = lambda area: gui.RefreshGui._window_sizes(app, area)
+        with patch.object(gui.window_state, 'x11_monitor_work_areas', return_value=[self.SMALL, self.BIG]):
+            gui.RefreshGui._fit_initial_window(app)
+        app.geometry.assert_called_once_with('800x600+0+0')
+        app.minsize.assert_called_once_with(752, 520)  # not the big monitor's 1100x700
+        self.assertEqual(app._window_min_size, (752, 520))
+        self.assertEqual(app._window_geometry, '1150x750+500+50')
 
 
 class GuiScreenWorkAreaTests(unittest.TestCase):
