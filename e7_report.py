@@ -11,7 +11,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import re
 import traceback
@@ -115,7 +115,8 @@ def build_crash_report(*, version, exc_type, exc_value, exc_tb, context='', mode
     if state:
         head.append(f'- State: {state}')
     if log_file is not None:
-        head.append(f'- Crash log: {Path(log_file).name}')
+        # PureWindowsPath splits on / and \, so a Windows path names its file on any system.
+        head.append(f'- Crash log: {PureWindowsPath(str(log_file)).name}')
     head.append('')
 
     tb_lines = ''.join(traceback.format_exception(exc_type, exc_value, exc_tb)).splitlines()

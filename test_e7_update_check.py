@@ -726,6 +726,9 @@ class UpdateGuiTests(unittest.TestCase):
             self.assertEqual([b.cget('text') for b in (dialog.later_button, dialog.skip_button, dialog.open_button,
                                                        dialog.install_button)],
                              ['Later', 'Skip this version', "What's new", 'Update now'])
+            # Key events go to the focus window; without a window manager (Xvfb in CI) nothing gives it focus.
+            dialog.focus_force()
+            dialog.update()
             dialog.event_generate('<Return>')
             self.assertEqual(dialog.choice, 'install')
             dialog = UpdateDialog(self.app, '0.2.9', '0.2.8', scale=lambda v: v, mode='source')

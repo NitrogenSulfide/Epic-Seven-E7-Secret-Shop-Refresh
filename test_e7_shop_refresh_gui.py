@@ -1561,8 +1561,16 @@ class GuiTests(unittest.TestCase):
         self.pump_until(lambda: self.app.winfo_viewable() and self.app.winfo_width() > 1000)
         return self.app.geometry()
 
+    def topmost_requests(self, attributes):
+        return [call.args[1] for call in attributes.call_args_list if call.args[:1] == ('-topmost',) and len(call.args) > 1]
+
     def test_compact_tracker_shrinks_on_start_and_restores_on_stop(self):
         full = self.show_full_window()
+        # On X11, Tk reads -topmost back from the window manager, and Xvfb in CI has none:
+        # check what the tracker asked for, and the real state only on Windows.
+        spy = patch.object(self.app, 'attributes', wraps=self.app.attributes)
+        attributes = spy.start()
+        self.addCleanup(spy.stop)
         self.start_fake(stall=True)
         self.pump_until(lambda: self.app.tracker.active)
         self.app.update_idletasks()
@@ -1570,11 +1578,15 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.app.body_frame.winfo_ismapped())
         self.assertTrue(self.app.tracker.frame.winfo_ismapped())
         self.assertLess(self.app.winfo_height(), 200)
-        self.assertTrue(self.app.attributes('-topmost'))
+        self.assertEqual(self.topmost_requests(attributes)[-1:], [True])
+        if os.name == 'nt':
+            self.assertTrue(self.app.attributes('-topmost'))
         self.app.tracker.stop_button.invoke()
         self.pump_until(lambda: self.app.status.get() == 'Stopped')
         self.assertFalse(self.app.tracker.active)
-        self.assertFalse(self.app.attributes('-topmost'))
+        self.assertEqual(self.topmost_requests(attributes)[-1:], [False])
+        if os.name == 'nt':
+            self.assertFalse(self.app.attributes('-topmost'))
         self.app.update_idletasks()
         self.assertTrue(self.app.body_frame.winfo_ismapped())
         self.assertEqual(self.app.geometry().split('+')[0], full.split('+')[0])

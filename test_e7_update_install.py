@@ -4,7 +4,7 @@ import configparser
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import socket
 import subprocess
 import sys
@@ -297,10 +297,13 @@ class InstallTests(unittest.TestCase):
         installed = self.prepare(self.downloads())
         self.assertIn('%USERPROFILE%\\E7 engine', (installed.folder / 'engine-location.ini').read_text())
 
-    def test_engine_location_rewrite_keeps_the_rest_and_ignores_spelling(self):
+    def test_engine_location_rewrite_keeps_the_rest(self):
         (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = custom-runtime\nnote = kept\n')
         installed = self.prepare(self.downloads())
         self.assertIn('note = kept', (installed.folder / 'engine-location.ini').read_text())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows paths ignore case and a trailing backslash; Linux paths do not')
+    def test_engine_location_rewrite_ignores_spelling(self):
         (self.current / 'engine-location.ini').write_text('[engine]\ndirectory = RUNTIME\\\n')
         installed = self.prepare(self.downloads(package(files={'engine-location.ini': DEFAULT_INI + '# new\n'})))
         self.assertIn('# new', (installed.folder / 'engine-location.ini').read_text())
@@ -447,7 +450,8 @@ class HandoverTests(unittest.TestCase):
         moved = ui.retarget_shortcuts('C:\\old\\E7 Secret Shop Refresh.exe', 'C:\\new\\E7 Secret Shop Refresh.exe', run=run)
         self.assertEqual(moved, ['C:\\Users\\x\\Desktop\\E7.lnk'])
         command, options = calls[0]
-        self.assertTrue(Path(command[0]).is_absolute(), 'never a powershell.exe found in the app folder')
+        # PureWindowsPath: the System32 path is a Windows path, checked the same way on any test machine.
+        self.assertTrue(PureWindowsPath(command[0]).is_absolute(), 'never a powershell.exe found in the app folder')
         self.assertEqual(options['env']['E7_OLD_EXE'], 'C:\\old\\E7 Secret Shop Refresh.exe')
         self.assertNotIn('C:\\old', ' '.join(command), 'paths must not be pasted into the script')
 

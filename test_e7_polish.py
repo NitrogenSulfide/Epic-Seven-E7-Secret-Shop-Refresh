@@ -314,6 +314,8 @@ class WindowStateTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui, name, value))
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
+            # ADB is a Windows mode; elsewhere a saved ADB choice would load as Background.
+            stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
 
@@ -494,6 +496,8 @@ class CompactBarPositionTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui, name, value))
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
+            # ADB is a Windows mode; elsewhere a saved ADB choice would load as Background.
+            stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
             for text, expected in (('+-1500+30', '+-1500+30'), ('nonsense', None)):
@@ -523,6 +527,8 @@ class PlainBackgroundTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui, name, value))
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
+            # ADB is a Windows mode; elsewhere a saved ADB choice would load as Background.
+            stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
             stack.enter_context(patch.object(gui.system_theme, 'windows_prefers_dark', return_value=None))
@@ -563,6 +569,8 @@ class PlainBackgroundTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui, name, value))
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
+            # ADB is a Windows mode; elsewhere a saved ADB choice would load as Background.
+            stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
             for text in ('', 'plain_background = maybe\nbuy_covenant = False\n'):
@@ -606,6 +614,8 @@ class FollowSystemThemeTests(unittest.TestCase):
                 stack.enter_context(patch.object(gui, name, value))
             for method in ('refresh_devices', '_change_control_mode', '_maybe_show_credits'):
                 stack.enter_context(patch.object(gui.RefreshGui, method))
+            # ADB is a Windows mode; elsewhere a saved ADB choice would load as Background.
+            stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
             stack.enter_context(patch.object(
                 gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
             system = {'dark': True}

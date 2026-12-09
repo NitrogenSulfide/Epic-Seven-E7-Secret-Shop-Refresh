@@ -61,6 +61,8 @@ class TestRecognitionGuiTests(unittest.TestCase):
         stack.enter_context(patch.object(
             gui.RefreshGui, '_configure_scaling', lambda self_app: setattr(self_app, 'ui_scale', 1.0)))
         stack.enter_context(patch.object(gui.system_theme, 'windows_prefers_dark', return_value=None))
+        # The Windows mode list on every platform: elsewhere ADB would load as Background.
+        stack.enter_context(patch.object(gui, 'CONTROL_MODES', ('Background', 'Mouse', 'ADB')))
         (root / 'ShopRefreshGUI.ini').write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
         self.app = gui.RefreshGui()
         self.app.withdraw()

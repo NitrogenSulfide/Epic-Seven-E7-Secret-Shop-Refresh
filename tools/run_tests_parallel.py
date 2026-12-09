@@ -12,7 +12,10 @@ tools/run_tests_hidden_desktop.py; child processes inherit the hidden desktop.
     python tools/run_tests_parallel.py $(python tools/pick_tests.py main)
 
 With no modules (including an empty picker result) it runs the full suite.
-Exit status is 0 only when every job passed.
+A script-style module that raises unittest.SkipTest on import (a Windows-only
+check elsewhere) counts as skipped. Each job may run E7_TEST_JOB_TIMEOUT
+seconds (default 1800, or 300 when CI is set) before it fails as hung.
+Exit status is 0 only when every job passed or was skipped.
 """
 import argparse
 import json
@@ -26,9 +29,28 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMINGS = ROOT / '.local-state' / 'test-timings.json'
-SUMMARY = re.compile(r'^(Ran \d+ tests? in [\d.]+s|OK.*|FAILED.*|NO TESTS RAN)$', re.M)
+# Fallback timings for a fresh checkout (CI has no timings file), so the slowest module is
+# still split per test instead of running whole against the per-job timeout.
+SEED_TIMINGS = {'test_e7_shared_flow': 260.0, 'test_e7_input_trace': 40.0, 'test_e7_shop_refresh_gui': 36.0}
+SUMMARY = re.compile(r'^(Ran \d+ tests? in [\d.]+s|OK.*|FAILED.*|NO TESTS RAN|SKIPPED.*)$', re.M)
 NO_TESTS = 5  # unittest's exit status (Python 3.12+) when nothing was collected
-JOB_TIMEOUT = 1800  # seconds; a hung GUI test fails its job instead of stalling the run
+# Script-style modules have no unittest runner, so a module-level SkipTest ends them with a traceback.
+SCRIPT_SKIP = re.compile(r'^(?:unittest\.case\.)?SkipTest: ?(.*)$')
+
+
+def job_timeout(environ=None):
+    """Seconds one job may run before a hung GUI test fails it instead of stalling the run."""
+    environ = os.environ if environ is None else environ
+    try:
+        value = float(environ.get('E7_TEST_JOB_TIMEOUT') or 0)
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    return 300 if (environ.get('CI') or '').strip().lower() in ('1', 'true', 'yes') else 1800
+
+
+JOB_TIMEOUT = job_timeout()
 LIST_IDS = '''
 import sys, unittest
 def walk(suite):
@@ -61,8 +83,8 @@ def load_timings():
     try:
         data = json.loads(TIMINGS.read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    return {**SEED_TIMINGS, **(data if isinstance(data, dict) else {})}
 
 
 def save_timings(timings):
@@ -90,11 +112,23 @@ def _run(python, args, name, merge=True):
         return subprocess.CompletedProcess(args, 124, output + f'\nTimed out after {JOB_TIMEOUT}s.')
 
 
+def script_skip_reason(returncode, output):
+    """The reason when a script-style module stopped on unittest.SkipTest, else None."""
+    if returncode == 0:
+        return None
+    lines = [line.strip() for line in (output or '').splitlines() if line.strip()]
+    match = SCRIPT_SKIP.match(lines[-1]) if lines else None
+    return (match.group(1) or 'skipped') if match else None
+
+
 def run_job(python, name):
     """Run one module or one test id; a script-style module runs as a script."""
     started = time.monotonic()
     if is_script_style(name):
         result = _run(python, [str(module_path(name))], name)
+        reason = script_skip_reason(result.returncode, result.stdout)
+        if reason is not None:
+            result = subprocess.CompletedProcess(result.args, 0, f'SKIPPED ({reason})')
     else:
         result = _run(python, ['-m', 'unittest', name], name)
         if result.returncode == NO_TESTS:  # a module whose tests vanished is a failure, not a pass
@@ -140,14 +174,17 @@ def main(argv=None):
     jobs = list(dict.fromkeys(jobs))
     jobs.sort(key=lambda name: -timings.get(name, 60.0))  # unknown jobs go early
     started = time.monotonic()
-    failed = []
+    failed, skipped = [], []
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         futures = [pool.submit(run_job, args.python, job) for job in jobs]
         for future in as_completed(futures):
             name, code, seconds, output = future.result()
             timings[name] = round(seconds, 1)
             summary = ' '.join(SUMMARY.findall(output)) or f'exit {code}'
-            print(f'{"PASS" if code == 0 else "FAIL"}  {name[:70]:<70} {seconds:6.1f}s  {summary}', flush=True)
+            label = 'FAIL' if code else 'SKIP' if output.startswith('SKIPPED') else 'PASS'
+            print(f'{label}  {name[:70]:<70} {seconds:6.1f}s  {summary}', flush=True)
+            if label == 'SKIP':
+                skipped.append(name)
             if code != 0:
                 failed.append((name, output))
     for module in modules:  # a split module's time is the sum of its parts, so it stays split
@@ -159,8 +196,9 @@ def main(argv=None):
         print(f'\n===== {name} =====')
         print(output[-6000:])
     total = time.monotonic() - started
-    print(f'\n{len(jobs) - len(failed)}/{len(jobs)} jobs ({len(modules)} modules) passed in {total:.0f}s '
-          f'with {args.jobs} jobs.' + (f' Failed: {", ".join(n for n, _ in failed)}' if failed else ''))
+    print(f'\n{len(jobs) - len(failed) - len(skipped)}/{len(jobs)} jobs ({len(modules)} modules) passed'
+          + (f', {len(skipped)} skipped' if skipped else '') + f' in {total:.0f}s with {args.jobs} jobs.'
+          + (f' Failed: {", ".join(n for n, _ in failed)}' if failed else ''))
     return 1 if failed else 0
 
 
