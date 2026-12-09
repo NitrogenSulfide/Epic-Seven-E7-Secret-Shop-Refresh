@@ -402,6 +402,30 @@ class GuiTests(unittest.TestCase):
         self.assertIn('budget = 750', self.config.read_text())
         self.app = gui.RefreshGui(); self.app.withdraw()  # tearDown destroys it
 
+    def test_bom_settings_survive_opening_and_saving(self):
+        # Notepad saved both files with a BOM. Startup must read them like save does, or the
+        # GUI opens on defaults and the next save writes those defaults over the real values.
+        self.config.write_text('﻿[Settings]\nbudget = 450\nstop_refresh_key = q\ntap_jitter = 0.07\n'
+                               '\n[Engine]\nkeep = yes\n', encoding='utf-8')
+        self.gui_config.write_text('﻿[GUI]\ncontrol_mode = ADB\ndevice = localhost:5555\ngold_cap = 300000\n',
+                                   encoding='utf-8')
+        self.app.destroy()
+        self.app = gui.RefreshGui(); self.app.withdraw()
+        self.assertEqual((self.app.budget.get(), self.app.stop_key.get(), self.app.gold_cap.get()),
+                         ('450', 'q', '300000'))
+        self.assertNotIn('could not', self.app.setting_notice.get())
+        with patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNotNone(self.app.save_settings())
+        error.assert_not_called()
+        parser = configparser.ConfigParser()
+        parser.read(self.config, encoding='utf-8-sig')
+        self.assertEqual((parser.get('Settings', 'budget'), parser.get('Settings', 'stop_refresh_key'),
+                          parser.get('Settings', 'tap_jitter'), parser.get('Engine', 'keep')),
+                         ('450', 'q', '0.07', 'yes'))
+        self.app.destroy()
+        self.app = gui.RefreshGui(); self.app.withdraw()  # and the saved file opens the same way
+        self.assertEqual((self.app.budget.get(), self.app.stop_key.get()), ('450', 'q'))
+
     def test_save_settings_keeps_other_keys_and_never_truncates_on_a_failed_read(self):
         # A BOM file (Notepad) with keys and a section the GUI does not own.
         self.config.write_text('﻿[Settings]\ntap_jitter = 0.07\nbudget = 120\n\n[Engine]\nkeep = yes\n',

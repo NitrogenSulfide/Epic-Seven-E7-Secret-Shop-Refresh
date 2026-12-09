@@ -302,15 +302,21 @@ def configure_data_directory(directory, events=()):
     HISTORY_FILE = DATA_DIR / "ShopRefreshHistory" / "ADB_History.csv"
 
 
-def _read_gui_preferences(path):
+def _read_ini(path):
+    """Parse an INI the way every load and save here reads it: UTF-8 with or without a BOM
+    (Notepad adds one). A missing file is empty; any other failure raises, so a failed read
+    never turns into an empty file on the next save, and loading and saving agree."""
     parser = configparser.ConfigParser()
     try:
-        # A failed read must not turn into an empty file on the next save.
         with path.open(encoding='utf-8-sig') as stream:
             parser.read_file(stream)
     except FileNotFoundError:
         pass
     return parser
+
+
+def _read_gui_preferences(path):
+    return _read_ini(path)
 
 
 def _write_gui_preferences(path, parser):
@@ -2711,8 +2717,9 @@ class RefreshGui(tk.Tk):
 
     def _read_config(self):
         try:
-            parser = configparser.ConfigParser()
-            parser.read(CONFIG_FILE)
+            # The same reader as save_settings: a BOM file that loaded as defaults would
+            # otherwise be read fine on save and have its budget and stop key overwritten.
+            parser = _read_ini(CONFIG_FILE)
             if parser.has_section("Settings"):
                 settings = parser["Settings"]
                 for key, var in (("tap_sleep", self.tap_sleep), ("budget", self.budget), ("stop_refresh_key", self.stop_key)):
@@ -2727,8 +2734,7 @@ class RefreshGui(tk.Tk):
         except (OSError, ValueError, configparser.Error) as exc:
             self.setting_notice.set(t('settings.read_error', error=exc))
         try:
-            parser = configparser.ConfigParser()
-            parser.read(GUI_CONFIG_FILE)
+            parser = _read_ini(GUI_CONFIG_FILE)
             self.gold_cap.set(clamp_saved_amount(parser.get('GUI', 'gold_cap', raw=True, fallback=''), MAX_GOLD_CAP))
             pause_seconds = clamp_pause_limit(parser.get('GUI', 'pause_limit', raw=True, fallback=str(POINTER_PAUSE_LIMIT)))
             self._last_valid_pause_limit = self._saved_pause_limit = pause_seconds
@@ -3113,14 +3119,9 @@ class RefreshGui(tk.Tk):
             return None  # imported files wait for the restart; nothing is written over them
         try:
             settings = settings or self._settings()
-            parser = configparser.ConfigParser()
-            try:
-                # read_file, not read: read() swallows open errors (a file locked for a
-                # moment), and the parser written back would erase tap_jitter and the rest.
-                with CONFIG_FILE.open(encoding='utf-8-sig') as fh:
-                    parser.read_file(fh)
-            except FileNotFoundError:
-                pass  # first save: the full file is written below
+            # Not parser.read(): it swallows open errors (a file locked for a moment), and
+            # the parser written back would erase tap_jitter and the rest.
+            parser = _read_ini(CONFIG_FILE)
             if not parser.has_section("Settings"):
                 parser.add_section("Settings")
             parser["Settings"].update({"tap_sleep": str(settings.tap_sleep), "budget": str(settings.budget), "stop_refresh_key": settings.stop_key, "random_offset": str(settings.random_offset)})
