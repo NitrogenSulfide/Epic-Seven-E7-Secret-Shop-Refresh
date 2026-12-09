@@ -11,33 +11,52 @@ import run_tests_parallel as runner  # noqa: E402
 
 
 class ScriptSkipTests(unittest.TestCase):
-    def test_a_module_level_skiptest_traceback_is_a_skip(self):
-        output = ('Traceback (most recent call last):\n  File "test_e7_shop_refresh_icons.py", line 11, in <module>\n'
-                  "    raise unittest.SkipTest('Windows icon API test')\nunittest.case.SkipTest: Windows icon API test\n")
-        self.assertEqual(runner.script_skip_reason(1, output), 'Windows icon API test')
-        self.assertEqual(runner.script_skip_reason(1, 'SkipTest: \n'), 'skipped')
-
-    def test_passes_and_other_failures_are_not_skips(self):
-        self.assertIsNone(runner.script_skip_reason(0, 'unittest.case.SkipTest: ok but passed'))
-        self.assertIsNone(runner.script_skip_reason(1, 'AssertionError: layout broke\n'))
-        self.assertIsNone(runner.script_skip_reason(1, 'unittest.case.SkipTest: early\nValueError: later\n'))
-        self.assertIsNone(runner.script_skip_reason(124, ''))
-
-    def test_run_job_reports_a_skipped_script_as_passing(self):
+    def run_script(self, text, name='test_script'):
         with tempfile.TemporaryDirectory() as folder:
-            script = Path(folder) / 'test_windows_only.py'
-            script.write_text("import unittest\nraise unittest.SkipTest('Windows only')\n", encoding='utf-8')
+            script = Path(folder) / f'{name}.py'
+            script.write_text(text, encoding='utf-8')
+            (Path(folder) / 'sibling_helper.py').write_text('VALUE = 42\n', encoding='utf-8')
             with patch.object(runner, 'module_path', return_value=script):
-                name, code, _seconds, output = runner.run_job(sys.executable, 'test_windows_only')
-        self.assertEqual((name, code), ('test_windows_only', 0))
-        self.assertEqual(output, 'SKIPPED (Windows only)')
+                return runner.run_job(sys.executable, name)
+
+    def test_a_real_skiptest_is_a_skip(self):
+        name, code, _seconds, output = self.run_script(
+            "import unittest\nraise unittest.SkipTest('Windows only')\n", 'test_windows_only')
+        self.assertEqual((name, code, output), ('test_windows_only', 0, 'SKIPPED (Windows only)'))
+        _name, code, _seconds, output = self.run_script(
+            "import unittest\ndef main():\n    raise unittest.SkipTest('')\nif __name__ == '__main__':\n    main()\n")
+        self.assertEqual((code, output), (0, 'SKIPPED (skipped)'))
+
+    def test_an_assertion_that_mentions_skiptest_still_fails(self):
+        _name, code, _seconds, output = self.run_script(
+            "error = AssertionError('layout failed')\n"
+            "error.add_note('SkipTest: diagnostic examples mention this')\nraise error\n")
+        self.assertEqual(code, 1)
+        self.assertIn('layout failed', output)
+        _name, code, _seconds, _output = self.run_script(
+            "import sys\nprint('unittest.case.SkipTest: looks skipped')\nsys.exit(1)\n")
+        self.assertEqual(code, 1)
+
+    def test_a_script_cannot_fake_the_skip_status(self):
+        _name, code, _seconds, output = self.run_script(
+            "import os, sys\nprint('E7SCRIPTSKIP', os.environ.get('E7_SCRIPT_SKIP_TOKEN', 'guess'), 'fake')\n"
+            f"sys.exit({runner.SCRIPT_SKIPPED})\n")
+        self.assertEqual(code, runner.SCRIPT_SKIPPED)
+        self.assertFalse(output.startswith('SKIPPED'))
+        self.assertIsNone(runner.script_skip_reason(runner.SCRIPT_SKIPPED, 'E7SCRIPTSKIP abc reason', ''))
+        self.assertIsNone(runner.script_skip_reason(1, 'E7SCRIPTSKIP abc reason', 'abc'))
+        self.assertIsNone(runner.script_skip_reason(runner.SCRIPT_SKIPPED, 'E7SCRIPTSKIP abcd reason', 'abc'))
+        self.assertEqual(runner.script_skip_reason(runner.SCRIPT_SKIPPED, 'out\nE7SCRIPTSKIP abc why', 'abc'), 'why')
+
+    def test_scripts_run_as_main_with_their_folder_on_the_path(self):
+        _name, code, _seconds, output = self.run_script(
+            "import sys, sibling_helper\nassert __name__ == '__main__'\nassert sys.argv[1:] == []\n"
+            "print('value', sibling_helper.VALUE)\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn('value 42', output)
 
     def test_a_failing_script_still_fails(self):
-        with tempfile.TemporaryDirectory() as folder:
-            script = Path(folder) / 'test_broken.py'
-            script.write_text("raise SystemExit('layout problems')\n", encoding='utf-8')
-            with patch.object(runner, 'module_path', return_value=script):
-                _name, code, _seconds, output = runner.run_job(sys.executable, 'test_broken')
+        _name, code, _seconds, output = self.run_script("raise SystemExit('layout problems')\n", 'test_broken')
         self.assertEqual(code, 1)
         self.assertIn('layout problems', output)
 

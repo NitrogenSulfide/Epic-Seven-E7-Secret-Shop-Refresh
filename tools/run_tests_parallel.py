@@ -12,8 +12,9 @@ tools/run_tests_hidden_desktop.py; child processes inherit the hidden desktop.
     python tools/run_tests_parallel.py $(python tools/pick_tests.py main)
 
 With no modules (including an empty picker result) it runs the full suite.
-A script-style module that raises unittest.SkipTest on import (a Windows-only
-check elsewhere) counts as skipped. Each job may run E7_TEST_JOB_TIMEOUT
+A script-style module that ends on an uncaught unittest.SkipTest (a
+Windows-only check elsewhere) counts as skipped; the script runs through a
+small wrapper that catches that exception type, so no output text can fake it. Each job may run E7_TEST_JOB_TIMEOUT
 seconds (default 1800, or 300 when CI is set) before it fails as hung.
 Exit status is 0 only when every job passed or was skipped.
 """
@@ -23,6 +24,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -34,8 +36,22 @@ TIMINGS = ROOT / '.local-state' / 'test-timings.json'
 SEED_TIMINGS = {'test_e7_shared_flow': 260.0, 'test_e7_input_trace': 40.0, 'test_e7_shop_refresh_gui': 36.0}
 SUMMARY = re.compile(r'^(Ran \d+ tests? in [\d.]+s|OK.*|FAILED.*|NO TESTS RAN|SKIPPED.*)$', re.M)
 NO_TESTS = 5  # unittest's exit status (Python 3.12+) when nothing was collected
-# Script-style modules have no unittest runner, so a module-level SkipTest ends them with a traceback.
-SCRIPT_SKIP = re.compile(r'^(?:unittest\.case\.)?SkipTest: ?(.*)$')
+# Script-style modules have no unittest runner, so they run under this wrapper: only a real,
+# uncaught unittest.SkipTest gives the reserved exit status plus a line carrying this job's
+# private token (a script exiting with that status, or printing such a line, cannot know it).
+SCRIPT_SKIPPED = 75
+SCRIPT_SKIP_TOKEN = 'E7_SCRIPT_SKIP_TOKEN'
+SCRIPT_WRAPPER = f'''
+import os, runpy, sys, unittest
+path, token = sys.argv[1], os.environ.pop({SCRIPT_SKIP_TOKEN!r}, '')
+sys.argv = [path]
+sys.path[0] = os.path.dirname(os.path.abspath(path))  # as for python path
+try:
+    runpy.run_path(path, run_name='__main__')
+except unittest.SkipTest as error:
+    print(f'E7SCRIPTSKIP {{token}} {{error}}', flush=True)
+    sys.exit({SCRIPT_SKIPPED})
+'''
 
 
 def job_timeout(environ=None):
@@ -97,8 +113,8 @@ def save_timings(timings):
         pass
 
 
-def _run(python, args, name, merge=True):
-    env = dict(os.environ, PYTHONUNBUFFERED='1')
+def _run(python, args, name, merge=True, extra_env=None):
+    env = dict(os.environ, PYTHONUNBUFFERED='1', **(extra_env or {}))
     # A per-job single-instance name, so parallel GUI tests never see each other's mutex.
     env['E7GUI_INSTANCE_NAME'] = f'E7GUITests-{name}-{os.getpid()}'
     try:
@@ -112,21 +128,25 @@ def _run(python, args, name, merge=True):
         return subprocess.CompletedProcess(args, 124, output + f'\nTimed out after {JOB_TIMEOUT}s.')
 
 
-def script_skip_reason(returncode, output):
-    """The reason when a script-style module stopped on unittest.SkipTest, else None."""
-    if returncode == 0:
+def script_skip_reason(returncode, output, token):
+    """The reason when the wrapper caught unittest.SkipTest for this job's token, else None."""
+    if returncode != SCRIPT_SKIPPED or not token:
         return None
     lines = [line.strip() for line in (output or '').splitlines() if line.strip()]
-    match = SCRIPT_SKIP.match(lines[-1]) if lines else None
-    return (match.group(1) or 'skipped') if match else None
+    marker = f'E7SCRIPTSKIP {token}'
+    if not lines or not (lines[-1] == marker or lines[-1].startswith(marker + ' ')):
+        return None
+    return lines[-1][len(marker):].strip() or 'skipped'
 
 
 def run_job(python, name):
     """Run one module or one test id; a script-style module runs as a script."""
     started = time.monotonic()
     if is_script_style(name):
-        result = _run(python, [str(module_path(name))], name)
-        reason = script_skip_reason(result.returncode, result.stdout)
+        token = secrets.token_hex(16)
+        result = _run(python, ['-c', SCRIPT_WRAPPER, str(module_path(name))], name,
+                      extra_env={SCRIPT_SKIP_TOKEN: token})
+        reason = script_skip_reason(result.returncode, result.stdout, token)
         if reason is not None:
             result = subprocess.CompletedProcess(result.args, 0, f'SKIPPED ({reason})')
     else:
