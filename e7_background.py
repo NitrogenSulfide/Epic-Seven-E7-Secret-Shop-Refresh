@@ -289,12 +289,20 @@ class XGameWindow:
 
     def __init__(self, app_id=STEAM_APP_ID, *, client='Steam', display=None):
         from Xlib import display as xdisplay
+        owned = display is None
         self.display = display or xdisplay.Display()
-        self.root = self.display.screen().root
-        self.app_class = f'steam_app_{app_id}'
-        self.client = client
-        self.window = self._find()
-        self.frame = self._top_level(self.window)
+        try:
+            self.root = self.display.screen().root
+            self.app_class = f'steam_app_{app_id}'
+            self.client = client
+            self.window = self._find()
+            self.frame = self._top_level(self.window)
+        except BaseException:
+            # The GUI rescans every 10 s while the game is closed; a connection
+            # left open on every miss would pile up until X refuses new clients.
+            if owned:
+                self.display.close()
+            raise
 
     def _matches_class(self, cls):
         if self.client == 'STOVE':
@@ -332,7 +340,10 @@ class XGameWindow:
             window = parent
 
     def size(self):
-        geometry = self.window.get_geometry()
+        try:
+            geometry = self.window.get_geometry()
+        except Exception as error:  # Xlib BadDrawable/BadWindow: the game closed between checks
+            raise MouseStopped('The game window closed. Background session stopped.') from error
         return geometry.width, geometry.height
 
     def problem(self):
@@ -353,7 +364,10 @@ class XGameWindow:
         from PIL import Image
         from Xlib import X
         width, height = self.size()
-        raw = self.window.get_image(0, 0, width, height, X.ZPixmap, 0xffffffff)
+        try:
+            raw = self.window.get_image(0, 0, width, height, X.ZPixmap, 0xffffffff)
+        except Exception as error:  # closed or resized between size() and the capture
+            raise MouseStopped('The game window closed during capture. Background session stopped.') from error
         return Image.frombytes('RGB', (width, height), raw.data, 'raw', 'BGRX')
 
 
