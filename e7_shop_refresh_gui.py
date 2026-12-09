@@ -71,6 +71,8 @@ DEFAULT_CONTROL_MODE = 'Background'
 POINTER_PAUSE_LIMIT = 10
 # The engine's MouseStopped reason when a Background dry run reaches Refresh (e7_background_refresh.py).
 DRY_RUN_PASSED = 'Dry run complete:'
+# Statuses whose message and report actions stay in view even in the shortest layout.
+CRITICAL_STATUSES = ('Needs attention', 'Paused', 'Waiting for game', 'Not ready', 'Not connected', 'Failed')
 POINTER_PAUSE_REASONS = ('The pointer is moving over the game window',  # engines before 0.2.4 (Windows, moving only)
                          'Move your mouse off the game window')         # any pointer over the game (Linux and Windows)
 
@@ -1938,6 +1940,16 @@ class RefreshGui(tk.Tk):
         self.home_ui_banner.grid_remove()
         self._schedule_layout()
 
+    def _relayout_on_critical_change(self):
+        """Lay out again when the status starts or stops needing attention.
+
+        The short-window layout hides the session messages on the History and
+        Diagnostics tabs unless the status is critical; without this a failure
+        (and its Copy Report button) stayed hidden until something else moved.
+        """
+        if (self.status.get() in CRITICAL_STATUSES) != getattr(self, '_layout_critical', None):
+            self._schedule_layout()
+
     def _schedule_layout(self, _event=None):
         if getattr(self, 'tracker', None) is not None and self.tracker.active:
             return  # Hidden widgets report 1-pixel sizes; lay out after restore.
@@ -2003,7 +2015,8 @@ class RefreshGui(tk.Tk):
         top_height = sum(widget.winfo_reqheight() for widget in (self.session_title, self.metrics, self.progress_frame)) + messages_height + self._dp(40)
         condensed = compact and inner_height < top_height + self.table_rowheight*2 + self._dp(90)
         self.session_title.grid_remove() if condensed else self.session_title.grid()
-        critical_detail = self.status.get() in ('Needs attention', 'Paused', 'Waiting for game', 'Not ready', 'Not connected', 'Failed')
+        critical_detail = self.status.get() in CRITICAL_STATUSES
+        self._layout_critical = critical_detail  # a status crossing this line lays out again
         self.detail_label.grid_remove() if condensed and not critical_detail else self.detail_label.grid()
         content_selected = compact and self.notebook.select() != self.notebook.tabs()[0]
         for widget in (self.metrics, self.progress_frame):
@@ -2493,6 +2506,7 @@ class RefreshGui(tk.Tk):
         ThemeHint(self.open_failure_button, lambda: t('diagnostics.open_pictures_hint'))
         self.report_actions.grid_remove()
         self.status.trace_add('write', lambda *_: self._show_report_actions())
+        self.status.trace_add('write', lambda *_: self._relayout_on_critical_change())
         self.metrics = metrics = ttk.Frame(right)
         metrics.bind("<Configure>", self._schedule_layout)
         metrics.grid(row=2, column=0, sticky="ew")

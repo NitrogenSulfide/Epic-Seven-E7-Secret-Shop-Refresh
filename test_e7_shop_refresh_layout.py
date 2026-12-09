@@ -74,6 +74,27 @@ def main():
             overflow = first > 0 or last < 1
             if bool(app.history_xscroll.winfo_ismapped()) != overflow:
                 problems.append('history horizontal scrollbar does not match overflow')
+            if app.compact_history:
+                # An engine failure while History or Diagnostics is open must show its
+                # message and Copy Report at once, and hide them again once it clears.
+                for tab in app.notebook.tabs()[1:]:
+                    app.notebook.select(tab)
+                    app.status.set('Running')
+                    settle(app)
+                    app.raw_output = 'engine output\n'
+                    app._handle_line('E7GUI_MOUSE_STOPPED ' + json.dumps({'reason': 'The game window closed. Background session stopped.'}))
+                    settle(app)
+                    name = app.notebook.tab(tab, 'text')
+                    bottom = app.winfo_rooty() + app.winfo_height()
+                    for widget, what in ((app.detail_label, 'failure message'), (app.copy_report_button, 'Copy Report')):
+                        if not widget.winfo_ismapped() or widget.winfo_rooty() + widget.winfo_height() > bottom:
+                            problems.append(f'{what} hidden on {name} after an engine failure')
+                    app.status.set('Running')
+                    settle(app)
+                    if app.copy_report_button.winfo_ismapped():
+                        problems.append(f'Copy Report still shown on {name} after the failure cleared')
+                app.notebook.select(app.history_tab)
+                settle(app)
             result = dict(resolution=f'{width}x{height}', scale=scale, window=app.winfo_geometry(), sidebar=app.settings_canvas.winfo_width(), device_width=app.device_box.winfo_width(), rowheight=app.table_rowheight, font_height=app.ui_font.metrics('linespace'), compact_history=app.compact_history, activity_height=app.activity.winfo_height(), history_height=app.history.winfo_height(), problems=problems)
             result['settings_scrollbar'] = bool(app.settings_scroll.winfo_ismapped())
             results.append(result)
