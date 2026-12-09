@@ -1,0 +1,10 @@
+# Packages the automated test suite imports on Linux CI (Ubuntu 24.04, system
+# Python 3.12), pinned to the same versions as requirements-test.txt so both CI
+# jobs test one set of runtime libraries. Linux adds python-xlib (Background
+# mode) and its dependency six; local Linux setups keep the ranges in
+# requirements-linux.txt. Tkinter comes from the system package manager.
+numpy==2.2.6
+opencv-python-headless==4.11.0.86
+Pillow==11.3.0
+python-xlib==0.33
+six==1.17.0

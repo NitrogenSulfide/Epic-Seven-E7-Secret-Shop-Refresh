@@ -28,7 +28,7 @@ jobs:
       # test_e7_import_dialog hangs until the dialog-grab fix (PR #13) lands; drop this skip then.
       SKIP_ARGS: --skip test_e7_import_dialog
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
         with:
           fetch-depth: 0  # pick_tests and the translation-checker fixture need full history
 
@@ -43,12 +43,12 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -r requirements-linux.txt
+          .venv/bin/python -m pip install -r requirements-linux-test.txt
           echo "PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
 
       - name: Windows Python
         if: runner.os == 'Windows'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.13'
 
