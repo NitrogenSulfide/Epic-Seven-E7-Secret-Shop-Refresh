@@ -1240,9 +1240,11 @@ class GuiTests(unittest.TestCase):
             close.assert_not_called()
         with patch.object(gui.messagebox,'askyesno',return_value=True), \
                 patch.object(gui,'restart_as_administrator',side_effect=launch) as restart, \
-                patch.object(self.app,'_close') as close, patch.object(gui,'launch_engine') as engine:
+                patch.object(self.app,'_close') as close, patch.object(gui,'launch_engine') as engine, \
+                patch.object(gui,'DATA_DIR',gui.CONFIG_FILE.parent):
             self.app._offer_administrator_restart(settings)
-        restart.assert_called_once_with(gui.APP_DIR,parent=self.app.winfo_id())
+        # The elevated GUI gets this folder on its command line (another admin account, a fresh environment).
+        restart.assert_called_once_with(gui.APP_DIR,parent=self.app.winfo_id(),data_directory=gui.CONFIG_FILE.parent)
         close.assert_called_once(); engine.assert_not_called()
 
     def test_cancelled_or_failed_uac_keeps_app_open_with_retry_message(self):
