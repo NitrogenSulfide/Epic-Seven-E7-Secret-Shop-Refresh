@@ -10,6 +10,7 @@ returns the player's choice in `choice`:
 """
 import datetime
 from pathlib import Path
+import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -33,6 +34,24 @@ def _shorten(text, limit=LIST_WIDTH_LIMIT):
         return text
     keep = (limit - 1) // 2
     return f'{text[:keep]}…{text[-(limit - 1 - keep):]}'
+
+
+def _grab_when_viewable(window, *, timeout=0.5, step=0.01):
+    """Wait briefly for X11 to map window, then grab only if it became viewable."""
+    try:
+        if window.tk.call('tk', 'windowingsystem') == 'x11':
+            if window.state() != 'normal':
+                return False
+            deadline = time.monotonic() + timeout
+            while not window.winfo_viewable():
+                if not window.winfo_exists() or time.monotonic() >= deadline:
+                    return False
+                window.update()
+                time.sleep(step)
+        window.grab_set()
+        return True
+    except tk.TclError:
+        return False
 
 
 def describe(installs):
@@ -115,13 +134,12 @@ class ImportDialog(tk.Toplevel):
         self.update_idletasks()
         self._center(master)
         self.deiconify()
+        _grab_when_viewable(self)
         try:
-            if self.tk.call('tk', 'windowingsystem') == 'x11':
-                self.wait_visibility()  # X11 maps windows asynchronously; a grab needs a viewable window
-            self.grab_set()  # modal: the main window waits for the answer
+            if self.winfo_exists():
+                self.focus_set()
         except tk.TclError:
-            pass  # still usable without the grab
-        self.focus_set()
+            pass
 
     def _on_return(self, event):
         """Enter presses the focused button; elsewhere it means Import."""

@@ -399,6 +399,24 @@ def language_code(locale):
     return locale.split('_')[0].upper()
 
 
+def _grab_when_viewable(window, *, timeout=0.5, step=0.01):
+    """Wait briefly for X11 to map window, then grab only if it became viewable."""
+    try:
+        if window.tk.call('tk', 'windowingsystem') == 'x11':
+            if window.state() != 'normal':
+                return False
+            deadline = time.monotonic() + timeout
+            while not window.winfo_viewable():
+                if not window.winfo_exists() or time.monotonic() >= deadline:
+                    return False
+                window.update()
+                time.sleep(step)
+        window.grab_set()
+        return True
+    except tk.TclError:
+        return False
+
+
 class LanguageRestartDialog(tk.Toplevel):
     """Modal question written in the language being switched to."""
 
@@ -441,13 +459,12 @@ class LanguageRestartDialog(tk.Toplevel):
         self.geometry(f'+{max(x, 0)}+{max(y, 0)}')
         self.deiconify()
         self.lift()
+        _grab_when_viewable(self)
         try:
-            if self.tk.call('tk', 'windowingsystem') == 'x11':
-                self.wait_visibility()  # X11 maps windows asynchronously; a grab needs a viewable window
-            self.grab_set()  # modal: the main window waits for the answer
+            if self.winfo_exists() and self.restart_button.winfo_exists():
+                self.restart_button.focus_set()
         except tk.TclError:
             pass
-        self.restart_button.focus_set()
 
     def _on_return(self, event):
         """Enter presses the focused button (Restart has focus at first)."""
@@ -500,7 +517,8 @@ def offer_older_settings(data_dir):
             pass
         from e7_import_dialog import ImportDialog
         dialog = ImportDialog(root, older_installs(data_dir), startup=True, data_dir=data_dir)
-        root.wait_window(dialog)
+        if dialog.winfo_exists():
+            root.wait_window(dialog)
         choice = dialog.choice
     except tk.TclError as error:
         return [f'Could not show the question about older settings ({error}); you will be asked next start.']

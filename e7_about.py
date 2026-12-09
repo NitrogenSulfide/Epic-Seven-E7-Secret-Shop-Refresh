@@ -1,6 +1,7 @@
 """Local welcome, attribution and licence view; links open only on user clicks."""
 from pathlib import Path
 import os
+import time
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
@@ -153,6 +154,24 @@ def read_document(path: Path):
 SOURCE_UPDATE_COMMAND = 'git pull --ff-only'
 
 
+def _grab_when_viewable(dialog, *, timeout=0.5, step=0.01):
+    """Wait briefly for X11 to map dialog, then grab only if it became viewable."""
+    try:
+        if dialog.tk.call('tk', 'windowingsystem') == 'x11':
+            if dialog.state() != 'normal':
+                return False
+            deadline = time.monotonic() + timeout
+            while not dialog.winfo_viewable():
+                if not dialog.winfo_exists() or time.monotonic() >= deadline:
+                    return False
+                dialog.update()
+                time.sleep(step)
+        dialog.grab_set()
+        return True
+    except tk.TclError:
+        return False
+
+
 def _present(dialog, master, focus):
     """Centre over master (or the screen), show, grab and focus."""
     dialog.update_idletasks()
@@ -165,13 +184,12 @@ def _present(dialog, master, focus):
     dialog.geometry(f'+{max(x, 0)}+{max(y, 0)}')
     dialog.deiconify()
     dialog.lift()
+    _grab_when_viewable(dialog)
     try:
-        if dialog.tk.call('tk', 'windowingsystem') == 'x11':
-            dialog.wait_visibility()  # X11 maps windows asynchronously; a grab needs a viewable window
-        dialog.grab_set()
+        if dialog.winfo_exists() and focus.winfo_exists():
+            focus.focus_set()
     except tk.TclError:
         pass
-    focus.focus_set()
 
 
 class UpdateDialog(tk.Toplevel):
