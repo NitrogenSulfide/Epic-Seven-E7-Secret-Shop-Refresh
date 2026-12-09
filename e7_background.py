@@ -282,15 +282,37 @@ class WineInput:
                 self.process.kill()
 
 
+def _x_errors():
+    """The exceptions that mean the X server refused a request or went away.
+
+    Only these become a stopped session; anything else (a bug such as an
+    AttributeError) still surfaces as itself.
+    """
+    from Xlib import error as xerror
+    return xerror.XError, xerror.ConnectionClosedError
+
+
+def _close_quietly(resource):
+    """Close a resource during cleanup without hiding the error that led here."""
+    close = getattr(resource, 'close', None)
+    if close is not None:
+        try:
+            close()
+        except Exception:
+            pass
+
+
 class XGameWindow:
     """The game's X11 window: capture, state and real-pointer checks."""
 
     client = 'Steam'
+    _owns_display = False
 
     def __init__(self, app_id=STEAM_APP_ID, *, client='Steam', display=None):
         from Xlib import display as xdisplay
         owned = display is None
         self.display = display or xdisplay.Display()
+        self._owns_display = owned
         try:
             self.root = self.display.screen().root
             self.app_class = f'steam_app_{app_id}'
@@ -300,9 +322,15 @@ class XGameWindow:
         except BaseException:
             # The GUI rescans every 10 s while the game is closed; a connection
             # left open on every miss would pile up until X refuses new clients.
-            if owned:
-                self.display.close()
+            # A failing close must not replace the reason the scan failed.
+            self.close()
             raise
+
+    def close(self):
+        """Close the X connection this window opened (a borrowed one stays open). Safe to repeat."""
+        if self._owns_display:
+            self._owns_display = False
+            _close_quietly(self.display)
 
     def _matches_class(self, cls):
         if self.client == 'STOVE':
@@ -342,20 +370,24 @@ class XGameWindow:
     def size(self):
         try:
             geometry = self.window.get_geometry()
-        except Exception as error:  # Xlib BadDrawable/BadWindow: the game closed between checks
+        except _x_errors() as error:  # BadDrawable/BadWindow: the game closed between checks
             raise MouseStopped('The game window closed. Background session stopped.') from error
         return geometry.width, geometry.height
 
     def problem(self):
-        """Return why input must wait, or None."""
+        """Return why input must wait, or None.
+
+        A window that no longer exists (or an X server that went away) does
+        not come back, so that stops at once instead of waiting out the pause.
+        """
         from Xlib import X
         try:
             attributes = self.window.get_attributes()
-        except Exception:
-            return 'The game window closed.'
+            pointer = self.root.query_pointer() if attributes.map_state == X.IsViewable else None
+        except _x_errors() as error:
+            raise MouseStopped('The game window closed. Background session stopped.') from error
         if attributes.map_state != X.IsViewable:
             return 'The game window is minimized or hidden.'
-        pointer = self.root.query_pointer()
         if pointer.child and pointer.child.id == self.frame.id:
             return 'Move your mouse off the game window; background input pauses while the pointer is over it.'
         return None
@@ -366,7 +398,7 @@ class XGameWindow:
         width, height = self.size()
         try:
             raw = self.window.get_image(0, 0, width, height, X.ZPixmap, 0xffffffff)
-        except Exception as error:  # closed or resized between size() and the capture
+        except _x_errors() as error:  # closed (BadDrawable) or resized (BadMatch) since size()
             raise MouseStopped('The game window closed during capture. Background session stopped.') from error
         return Image.frombytes('RGB', (width, height), raw.data, 'raw', 'BGRX')
 
@@ -388,17 +420,29 @@ class BackgroundGame:
             if session is None and (window is None or wine is None):
                 session = find_proton_session()
             self.window = window or XGameWindow(client=session.client)
-            self.wine = wine or WineInput(session)
-        handle, width, height = self.wine.find()
-        expected = getattr(self.window, 'hwnd', None)
-        if expected is not None and handle != expected:
-            self.close()
-            raise ValueError('The input helper found a different Epic Seven window than the one captured. '
-                             'Close other copies of the game, then try again.')
-        if (width, height) != self.window.size():
-            self.close()
-            raise ValueError(f'Wine reports a {width} x {height} game client but X reports '
-                             f'{self.window.size()[0]} x {self.window.size()[1]}. Display scaling is not supported yet.')
+            # This game opened the window's X connection, so close() must close it too.
+            self._owned_window = self.window if window is None else None
+            try:
+                self.wine = wine or WineInput(session)
+            except BaseException:
+                self._close_owned_window()
+                raise
+        try:
+            handle, width, height = self.wine.find()
+            expected = getattr(self.window, 'hwnd', None)
+            if expected is not None and handle != expected:
+                raise ValueError('The input helper found a different Epic Seven window than the one captured. '
+                                 'Close other copies of the game, then try again.')
+            x_size = self.window.size()
+            if (width, height) != x_size:
+                raise ValueError(f'Wine reports a {width} x {height} game client but X reports '
+                                 f'{x_size[0]} x {x_size[1]}. Display scaling is not supported yet.')
+        except BaseException:
+            try:
+                self.close()
+            except Exception:
+                pass  # the setup error is the one to report
+            raise
         self.client = (width, height)
         # One plain line for reports: problems often depend on the window setup.
         describe = getattr(self.window, 'describe', None)
@@ -502,8 +546,17 @@ class BackgroundGame:
         # recheck there would make the caller retry a drag that already ran.
         self.wine.request(f'drag {start[0]} {start[1]} {end[0]} {end[1]} {round(duration*1000)}')
 
+    _owned_window = None
+
+    def _close_owned_window(self):
+        window, self._owned_window = self._owned_window, None
+        _close_quietly(window)
+
     def close(self):
-        self.wine.close()
+        try:
+            self.wine.close()
+        finally:
+            self._close_owned_window()
 
 
 # ---- Windows ---------------------------------------------------------------
