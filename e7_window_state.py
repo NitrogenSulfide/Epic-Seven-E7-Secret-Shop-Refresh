@@ -204,6 +204,26 @@ def rect_overlaps_work_area(rect, work_area):
     return True
 
 
+def pick_restore_work_area(work_areas, geometry, *, min_size=(1, 1)):
+    """The work area a saved geometry can be restored on, or None.
+
+    Like pick_work_area, the area showing most of the window wins, but only
+    among areas where its title bar stays reachable: on a staggered seam the
+    larger overlap can be the monitor that starts below the title bar. Use
+    pick_work_area to choose where to fit a new window.
+    """
+    parsed = parse_geometry(geometry)
+    if parsed is None:
+        return None
+    width, height, x, y = parsed
+    rect = (x, y, x + width, y + height)
+    areas = sorted((tuple(area) for area in work_areas or ()), key=lambda area: -_overlap_area(rect, area))
+    for area in areas:
+        if is_geometry_visible(geometry, min_size=min_size, fallback_work_area=area, os_name='posix'):
+            return area
+    return None
+
+
 def is_geometry_visible(geometry, *, min_size=(1, 1), fallback_work_area=None, api=None, os_name=None):
     """True when saved geometry meets min_size and overlaps a connected monitor's work area."""
     parsed = parse_geometry(geometry)

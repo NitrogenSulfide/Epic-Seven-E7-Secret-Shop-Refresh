@@ -99,6 +99,42 @@ class X11MonitorTests(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == 'nt', 'Linux work areas; Windows asks SystemParametersInfo')
+class RestoreWorkAreaTests(unittest.TestCase):
+    # A staggered seam: the right monitor starts 500 px lower. The saved window shows more
+    # of itself on the right monitor, but only the left one shows its title bar.
+    STAGGERED = [(0, 0, 1200, 1080), (1200, 500, 3120, 1580)]
+    SAVED = '1200x900+900+100'
+
+    def test_the_monitor_that_shows_the_title_bar_wins_over_the_bigger_overlap(self):
+        self.assertEqual(ws.pick_work_area(self.STAGGERED, rect=(900, 100, 2100, 1000)), self.STAGGERED[1])
+        self.assertEqual(ws.pick_restore_work_area(self.STAGGERED, self.SAVED), self.STAGGERED[0])
+        self.assertEqual(ws.fit_geometry(self.SAVED, fallback_work_area=self.STAGGERED[0], os_name='posix'),
+                         '1200x900+0+100')
+
+    def test_the_biggest_overlap_still_wins_when_both_show_the_title_bar(self):
+        self.assertEqual(ws.pick_restore_work_area([LEFT, RIGHT], '1000x700+1500+100'), RIGHT)
+
+    def test_nothing_when_no_monitor_shows_it_or_it_is_too_small(self):
+        self.assertIsNone(ws.pick_restore_work_area(self.STAGGERED, '800x600+5000+5000'))
+        self.assertIsNone(ws.pick_restore_work_area(self.STAGGERED, self.SAVED, min_size=(1300, 700)))
+        self.assertIsNone(ws.pick_restore_work_area([], self.SAVED))
+        self.assertIsNone(ws.pick_restore_work_area(self.STAGGERED, 'not a geometry'))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows checks its own monitors')
+    def test_the_gui_restores_the_saved_window_on_a_staggered_seam(self):
+        import e7_shop_refresh_gui as gui
+        app = Mock()
+        app._dp.side_effect = lambda value: value
+        # Tk's own pick (largest overlap): the lower right monitor, too low for the title bar.
+        app._screen_work_area.return_value = (1200, 500, 1920, 1080)
+        app._window_geometry, app._window_maximized = self.SAVED, False
+        app._restore_work_area.side_effect = lambda *args: gui.RefreshGui._restore_work_area(app, *args)
+        with patch.object(gui.window_state, 'x11_monitor_work_areas', return_value=self.STAGGERED):
+            gui.RefreshGui._fit_initial_window(app)
+        app.geometry.assert_called_once_with('1200x900+0+100')
+        self.assertEqual(app._window_geometry, self.SAVED)  # kept, not reset to the default
+
+
 class GuiScreenWorkAreaTests(unittest.TestCase):
     def work_area(self, monitors, *, window=None, pointer=None, rect=None):
         import e7_shop_refresh_gui as gui

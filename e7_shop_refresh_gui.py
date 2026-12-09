@@ -973,7 +973,8 @@ class RefreshGui(tk.Tk):
         self._window_min_size = (min_w, min_h)
         saved_geometry = getattr(self, '_window_geometry', '')
         saved_maximized = bool(getattr(self, '_window_maximized', False))
-        work_area = (left, top, left + screen_width, top + screen_height)
+        work_area = self._restore_work_area(saved_geometry, (min_w, min_h),
+                                            (left, top, left + screen_width, top + screen_height))
         if saved_geometry and window_state.is_geometry_visible(
                 saved_geometry, min_size=(min_w, min_h), fallback_work_area=work_area):
             self.geometry(window_state.fit_geometry(saved_geometry, fallback_work_area=work_area))
@@ -986,6 +987,16 @@ class RefreshGui(tk.Tk):
                 self._window_maximized = False
             elif saved_maximized:
                 window_state.set_window_maximized(self, True)
+
+    def _restore_work_area(self, saved_geometry, min_size, work_area):
+        """On Linux, the monitor where the saved window's title bar is reachable, else work_area.
+
+        Windows checks its own monitors inside window_state.
+        """
+        if os.name == 'nt' or not saved_geometry:
+            return work_area
+        areas = window_state.x11_monitor_work_areas()
+        return window_state.pick_restore_work_area(areas, saved_geometry, min_size=min_size) or work_area
 
     def _enable_window_state_tracking(self):
         self._window_state_ready = True
