@@ -1083,6 +1083,9 @@ class GuiWiringTests(unittest.TestCase):
             def __init__(self, *args, **kwargs):
                 self.choice = None
 
+            def winfo_exists(self):
+                return False  # already closed: offer_older_settings does not wait on it
+
         with patch.object(self.gui.tk, 'Tk'), patch.object(self.gui, 'enable_dpi_awareness'), \
                 patch.object(self.gui, 'older_installs', return_value=[]), \
                 patch.object(e7_import_dialog, 'ImportDialog', Closed):
