@@ -441,6 +441,17 @@ class CompactBarPositionTests(unittest.TestCase):
         return bar
 
     def test_only_a_moved_normal_bar_is_saved(self):
+        # Both monitor paths, never the test machine's own screen (a 1024x768 CI
+        # desktop would clamp +800+20): the Windows monitor API faked as one
+        # 1920x1040 monitor, and the GUI's work area elsewhere.
+        real_place = ws.place_on_monitor
+        for os_name, api in (('posix', None), ('nt', FakeMonitorUser32([self.WORK]))):
+            def place(*args, **kwargs):
+                return real_place(*args, **kwargs, api=api, os_name=os_name)
+            with self.subTest(os_name=os_name), patch.object(ws, 'place_on_monitor', place):
+                self._check_only_a_moved_normal_bar_is_saved()
+
+    def _check_only_a_moved_normal_bar_is_saved(self):
         moved = self._bar(geometry='600x60+800+20')
         moved._remember_moved_position()
         moved.on_position.assert_called_once_with('+800+20')

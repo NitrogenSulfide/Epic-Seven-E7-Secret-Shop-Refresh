@@ -561,7 +561,9 @@ class ImportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='e7 import 日本語 ')
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # Resolved like the paths in the messages under test: a Windows runner's
+        # TEMP can be an 8.3 short path (C:\Users\RUNNER~1) that resolve() expands.
+        self.root = Path(temporary.name).resolve()
         self.old = older_install(self.root / 'Desktop' / 'E7 0.2.7', budget=450)
         self.data = self.root / 'LocalAppData' / 'E7 Secret Shop Refresh'
         self.legacy = self.root / 'E7 0.2.8' / 'runtime'  # the new extract: nothing to move
@@ -930,9 +932,13 @@ class PinDataDirectoryTests(unittest.TestCase):
                         self.assertEqual(data.default_data_directory(environ, os_name=os_name), literal)
 
     def test_a_user_set_folder_still_expands_variables(self):
-        environ = {'E7_DATA_DIR': '$E7_WAVE2_BASE/settings', 'E7_WAVE2_BASE': '/srv/e7'}
-        with patch.dict(os.environ, environ):
-            self.assertEqual(data.default_data_directory(environ, os_name='posix'), Path('/srv/e7/settings'))
+        # An absolute base on this platform: '/srv/e7' would gain a drive (D:\srv\e7) on Windows.
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            environ = {'E7_DATA_DIR': '$E7_WAVE2_BASE/settings', 'E7_WAVE2_BASE': str(base)}
+            with patch.dict(os.environ, environ):
+                for os_name in ('nt', 'posix'):
+                    self.assertEqual(data.default_data_directory(environ, os_name=os_name), base / 'settings')
 
     def test_empty_or_missing_value_changes_nothing(self):
         for value in (None, '', '   '):

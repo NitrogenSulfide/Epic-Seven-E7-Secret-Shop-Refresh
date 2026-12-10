@@ -884,6 +884,25 @@ class GuiTests(unittest.TestCase):
         self.app = gui.RefreshGui()
         self.app.withdraw()
 
+    def _settle_layout(self, timeout=2.0):
+        """Run Tk until the debounced dashboard layout (35 ms) has been applied.
+
+        compact_history and where History sits are only current after it ran;
+        a slow machine can otherwise check them between the resize and the layout.
+        """
+        deadline = time.monotonic() + timeout
+        self.app.update()
+        while self.app._layout_job is not None and time.monotonic() < deadline:
+            time.sleep(.01)
+            self.app.update()
+        self.assertIsNone(self.app._layout_job, 'the dashboard layout never settled')
+
+    def _resize(self, width, height):
+        self.app.geometry(f'{width}x{height}')
+        self._settle_layout()
+        self.assertEqual((self.app.winfo_width(), self.app.winfo_height()), (width, height),
+                         'the window manager did not apply the test size')
+
     def test_close_with_a_pending_timer_on_a_child_widget(self):
         # A tooltip waits on its own button (button.after). Closing then must not
         # delete that timer's Tcl command twice ("can't delete Tcl command").
@@ -1756,16 +1775,17 @@ class GuiTests(unittest.TestCase):
         self.app.deiconify()
         scale = self.app.ui_scale
         self.app.minsize(1, 1)
-        self.app.geometry(f'{round(1500*scale)}x{round(1100*scale)}')
-        self.app.update()
+        # Tk's default maximum is the screen size; a 1024x768 CI desktop would
+        # otherwise keep the large layout from ever being tried.
+        self.app.maxsize(round(4000*scale), round(4000*scale))
+        large, small = (round(1500*scale), round(1100*scale)), (round(1150*scale), round(700*scale))
+        self._resize(*large)
         self.assertFalse(self.app.compact_history)
-        self.app.geometry(f'{round(1150*scale)}x{round(700*scale)}')
-        self.app.update()
+        self._resize(*small)
         self.assertTrue(self.app.compact_history)
         self.app.notebook.select(self.app.history_tab)
-        self.app.update()
-        self.app.geometry(f'{round(1500*scale)}x{round(1100*scale)}')
-        self.app.update()
+        self._settle_layout()
+        self._resize(*large)
         self.assertFalse(self.app.compact_history)
         self.assertTrue(self.app.metrics.winfo_ismapped())
         self.assertTrue(self.app.history.winfo_ismapped())
@@ -2006,10 +2026,11 @@ time.sleep(30)
 
     def test_history_scrollbar_follows_actual_overflow(self):
         self.app.deiconify()
-        self.app.update()
+        self._settle_layout()  # a small screen moves History into its tab only once the layout ran
         if self.app.compact_history:
             self.app.notebook.select(self.app.history_tab)
-            self.app.update()
+            self._settle_layout()
+        self.assertTrue(self.app.history.winfo_ismapped())
         # Make all columns fit, then simulate a genuinely oversized column.
         columns = self.app.history['columns']
         for key in columns:

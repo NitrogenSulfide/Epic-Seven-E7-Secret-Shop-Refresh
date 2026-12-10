@@ -24,7 +24,7 @@ class ElevationTests(unittest.TestCase):
 
     def test_source_restart_prefers_adjacent_pythonw_and_quotes_script(self):
         with tempfile.TemporaryDirectory(prefix='E7 日本語 ') as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()  # resolved: a Windows runner's TEMP can be an 8.3 short path (RUNNER~1)
             python = root / 'python.exe'
             script = root / 'source code' / 'e7_shop_refresh_gui.py'
             for windowed in (False, True):

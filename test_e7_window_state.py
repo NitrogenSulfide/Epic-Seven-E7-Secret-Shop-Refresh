@@ -166,6 +166,7 @@ class GuiScreenWorkAreaTests(unittest.TestCase):
     def work_area(self, monitors, *, window=None, pointer=None, rect=None):
         import e7_shop_refresh_gui as gui
         app = Mock()
+        app._work_area_source = 'x11'  # the RandR path, on Windows hosts too
         app._window_rect.return_value = window
         app._pointer_position.return_value = pointer
         app.winfo_screenwidth.return_value, app.winfo_screenheight.return_value = 4480, 1440
@@ -182,6 +183,16 @@ class GuiScreenWorkAreaTests(unittest.TestCase):
 
     def test_unknown_monitors_fall_back_to_the_whole_screen(self):
         self.assertEqual(self.work_area([], window=(0, 0, 800, 600)), (0, 0, 4480, 1440))
+
+    def test_windows_never_asks_randr(self):
+        import e7_shop_refresh_gui as gui
+        app = Mock()
+        app._work_area_source = 'windows'
+        with patch.object(gui.window_state, 'x11_monitor_work_areas') as randr:
+            area = gui.RefreshGui._screen_work_area(app)
+        randr.assert_not_called()
+        app._window_rect.assert_not_called()
+        self.assertEqual(len(area), 4)
 
 
 if __name__ == '__main__':
