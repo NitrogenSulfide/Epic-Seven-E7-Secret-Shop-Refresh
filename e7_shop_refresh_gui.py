@@ -916,6 +916,10 @@ class RefreshGui(tk.Tk):
     def _dp(self, value):
         return max(1, round(value * self.ui_scale))
 
+    # Where _screen_work_area asks: Windows' own work area, or X11 RandR monitors.
+    # Tests set it to check either path on any host.
+    _work_area_source = "windows" if os.name == "nt" else "x11"
+
     def _screen_work_area(self, rect=None):
         """(left, top, width, height) to fit windows into.
 
@@ -924,7 +928,7 @@ class RefreshGui(tk.Tk):
         screen size there spans every monitor, dead zones beside a shorter one
         included. The whole screen when RandR cannot say (Xvfb without RandR).
         """
-        if os.name == "nt":
+        if self._work_area_source == "windows":
             try:
                 import ctypes
                 from ctypes import wintypes
@@ -2003,6 +2007,12 @@ class RefreshGui(tk.Tk):
         for i, card in enumerate(self.metric_cards):
             row,column,span=(0,0,2) if columns==2 and i==0 else ((i+1)//2,(i+1)%2,1) if columns==2 else (i//columns,i%columns,1)
             card.grid(row=row,column=column,columnspan=span,sticky="nsew",padx=(0 if column==0 else self._dp(6),0),pady=(0,self._dp(6) if columns<5 else 0))
+            # A caption wider than its card (a wider fallback font such as DejaVu
+            # Sans, or a long translation) wraps instead of being cut off.
+            card_width = width*span/columns - (self._dp(6) if column else 0)
+            icon = self.metric_icons[i]
+            caption_width = card_width - self._dp(20) - (icon.winfo_reqwidth() + self._dp(8) if icon else 0)
+            self.metric_captions[i].configure(wraplength=max(self._dp(60), int(caption_width)))
         # Measure both messages even when detail is hidden in a short window,
         # so hiding it cannot flip the layout back and forth on the next pass.
         banner_height = 0 if self.home_ui_hint_dismissed else self.home_ui_banner.winfo_reqheight() + self._dp(6)
@@ -2526,6 +2536,7 @@ class RefreshGui(tk.Tk):
         metrics.grid(row=2, column=0, sticky="ew")
         self.metric_cards = []
         self.metric_captions = []
+        self.metric_icons = []
         self.currency_images = currency_icons(self, ASSET_DIR, dp(34))
         self.currency_labels = {}
         for i, (label, var, key) in enumerate(((t('session.elapsed'), self.elapsed, None), (t('session.skystone_spent'), self.spent_display, 'spent'), (t('session.covenant_buys'), self.covenant, 'covenant'), (t('session.mystic_buys'), self.mystic, 'mystic'),(t('session.friendship_buys'),self.friendship,'friendship'))):
@@ -2533,11 +2544,13 @@ class RefreshGui(tk.Tk):
             card = ttk.Frame(metrics, padding=dp(10))
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
             column = 0
+            icon = None
             if key in self.currency_images:
                 icon = ttk.Label(card, image=self.currency_images[key])
                 icon.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0,dp(8)))
                 self.currency_labels[key] = icon
                 column = 1
+            self.metric_icons.append(icon)
             caption = ttk.Label(card, text=label, font=self.heading_font)
             caption.grid(row=0,column=column,sticky='w')
             self.metric_captions.append(caption)
