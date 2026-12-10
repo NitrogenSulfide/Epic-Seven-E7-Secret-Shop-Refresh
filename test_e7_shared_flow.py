@@ -1,5 +1,5 @@
 """Same action loop through fake ADB/Windows transports. Never access a game."""
-import contextlib,io,itertools,json,random,unittest
+import contextlib,gc,io,itertools,json,random,unittest
 import threading
 import tempfile
 from types import SimpleNamespace
@@ -72,11 +72,29 @@ class SharedFlowTests(unittest.TestCase):
         return self.attach_fake_shop(app, mode, width, wallpaper, items, height, offered, home_control)
 
     def attach_fake_shop(self, app, mode, width=1920, wallpaper=None, items=False, height=None, offered=None, home_control='epic-pass'):
+        # Each fake app and its transport closures refer to each other, so a
+        # finished one (about 100 MB of frames and templates) waits for a full
+        # garbage collection. Collect now, or a long matrix grows past 2 GB.
+        gc.collect()
         app.read_navigation_text=Mock(return_value=dict(text='',words=[]))
         app.storage.writeToCSV=Mock();app._save_home_failure=Mock(return_value=False);app._save_confirmation_failure=Mock(return_value=False)
         wallpaper=base_image() if wallpaper is None else wallpaper
         state=dict(screen='hidden',bought=set(),refreshes=0,events=[],pending=None,page=1)
+        # Mouse mode polls the shop list until it rests, which on this fake
+        # (it draws only the offered rows, so often fewer than three Buy
+        # buttons) is the full poll cap: about 25 captures of the same screen
+        # per settle. Redraw only when the screen changes; redrawing it per
+        # capture read the icons from disk thousands of times and took a slow
+        # CI machine past its per-job limit. One frame is kept, so memory
+        # stays flat across long matrices.
+        last=[None,None]
         def image():
+            key=(state['screen'],state['page'],frozenset(state['bought']),
+                 bool(state.get('name_text')),bool(state.get('keep_purchased_controls')))
+            if last[0]!=key:
+                last[:]=key,draw()
+            return last[1]
+        def draw():
             screen=state['screen']
             names=offered[state['page']-1] if offered is not None else None
             rgb=wallpaper if screen=='hidden' else home_image(wallpaper,home_control) if screen=='home' else shop_image(items,names) if screen=='shop' else dialog_image(screen)
@@ -257,19 +275,29 @@ class SharedFlowTests(unittest.TestCase):
             with self.subTest(native_stove=enabled),self.assertRaises(MouseStopped):
                 normalize_game_frame(Image.new('RGB',(1920,1010)),native_stove=enabled)
 
-    def test_hidden_ui_and_two_consecutive_refreshes_across_transports_and_seeded_sizes(self):
+    # One test per transport, so the parallel runner can spread the matrix
+    # across workers (a slow CI machine took most of the per-job limit for all three).
+    def test_hidden_ui_and_two_consecutive_refreshes_over_adb_at_seeded_sizes(self):
+        self._check_hidden_ui_and_two_consecutive_refreshes('adb')
+
+    def test_hidden_ui_and_two_consecutive_refreshes_with_google_mouse_at_seeded_sizes(self):
+        self._check_hidden_ui_and_two_consecutive_refreshes('mouse-google')
+
+    def test_hidden_ui_and_two_consecutive_refreshes_with_stove_mouse_at_seeded_sizes(self):
+        self._check_hidden_ui_and_two_consecutive_refreshes('mouse-stove')
+
+    def _check_hidden_ui_and_two_consecutive_refreshes(self,mode):
         widths=[800,1238,1920]+[random.Random(seed).randint(1000,2600) for seed in (7,41)]
-        for mode in ('adb','mouse-google','mouse-stove'):
-            for width in widths:
-                with self.subTest(mode=mode,width=width):
-                    rng=np.random.default_rng(width);wallpaper=rng.integers(10,65,(1080,1920,3),dtype=np.uint8)
-                    app,state=self.make_app('adb' if mode=='adb' else 'mouse',width,wallpaper)
-                    # Disable private wallpaper matching: exercise the generic reveal.
-                    with patch('e7_shop_flow.hidden_home_matches',return_value=False),patch('e7_shop_flow.read_ui_text',return_value=dict(text='',words=[])),patch('e7_shop_flow.time.sleep'),contextlib.redirect_stdout(io.StringIO()):
-                        app.refreshShop()
-                    self.assertEqual(app.refresh_count,2);self.assertEqual(state['refreshes'],2)
-                    self.assertEqual([event[0] for event in state['events'] if event[0]!='drag'],['hidden','home','shop','refresh','shop','refresh'])
-                    app._save_confirmation_failure.assert_not_called()
+        for width in widths:
+            with self.subTest(mode=mode,width=width):
+                rng=np.random.default_rng(width);wallpaper=rng.integers(10,65,(1080,1920,3),dtype=np.uint8)
+                app,state=self.make_app(mode,width,wallpaper)
+                # Disable private wallpaper matching: exercise the generic reveal.
+                with patch('e7_shop_flow.hidden_home_matches',return_value=False),patch('e7_shop_flow.read_ui_text',return_value=dict(text='',words=[])),patch('e7_shop_flow.time.sleep'),contextlib.redirect_stdout(io.StringIO()):
+                    app.refreshShop()
+                self.assertEqual(app.refresh_count,2);self.assertEqual(state['refreshes'],2)
+                self.assertEqual([event[0] for event in state['events'] if event[0]!='drag'],['hidden','home','shop','refresh','shop','refresh'])
+                app._save_confirmation_failure.assert_not_called()
 
     def test_both_currencies_are_bought_once_before_each_refresh_in_both_transports(self):
         for mode in ('adb','mouse'):
@@ -327,29 +355,36 @@ class SharedFlowTests(unittest.TestCase):
                 self.assertEqual(sum(event[0]=='buy' for event in state['events']),2)
                 app._save_confirmation_failure.assert_not_called()
 
-    def test_friendship_and_every_mixed_inventory_are_bought_once_per_refresh(self):
+    # One test per transport, so the parallel runner can spread the 21-case matrix
+    # across workers (one test for both took a slow CI machine past the per-job limit).
+    def test_friendship_and_every_mixed_inventory_are_bought_once_per_refresh_over_adb(self):
+        self._check_friendship_and_every_mixed_inventory('adb')
+
+    def test_friendship_and_every_mixed_inventory_are_bought_once_per_refresh_with_mouse(self):
+        self._check_friendship_and_every_mixed_inventory('mouse')
+
+    def _check_friendship_and_every_mixed_inventory(self,mode):
         names=[row[0] for row in ITEM_ROWS]
         combinations=[group for size in range(1,4) for group in itertools.combinations(names,size)]
-        for mode in ('adb','mouse'):
-            for group in combinations:
-                # Also exercise first-page-only, lower-page-only, and overlap.
-                for offered in ((group,group),((),group),(group,())):
-                    with self.subTest(mode=mode,offered=offered):
-                        app,state=self.make_app(mode,items=True,buy_friendship=True,offered=offered)
-                        state['screen']='shop'
-                        output=io.StringIO()
-                        # Generated icons are exactly 1:1. Other shared tests
-                        # exercise real rescaling; this matrix checks combinations.
-                        with patch('e7_shop_flow.np.linspace',return_value=np.array([1.])),patch('e7_shop_flow.read_ui_text',side_effect=lambda *_,**kwargs:app._fake_shop_ocr()),patch('e7_shop_flow.time.sleep'),contextlib.redirect_stdout(output):
-                            app.refreshShop()
-                        self.assertEqual(state['refreshes'],2)
-                        self.assertEqual([item.count for item in app.storage.inventory.values()],
-                                         [3 if name in group else 0 for name in names])
-                        self.assertEqual(sum(event[0]=='buy' for event in state['events']),3*len(group))
-                        self.assertEqual(app.storage.getTotalCost(),3*sum(price for name,_,price,_ in ITEM_ROWS if name in group))
-                        stats=[json.loads(line[12:]) for line in output.getvalue().splitlines() if line.startswith('E7GUI_STATS ')]
-                        self.assertEqual(stats[-1]['friendship'],3 if names[2] in group else 0)
-                        app._save_confirmation_failure.assert_not_called()
+        for group in combinations:
+            # Also exercise first-page-only, lower-page-only, and overlap.
+            for offered in ((group,group),((),group),(group,())):
+                with self.subTest(mode=mode,offered=offered):
+                    app,state=self.make_app(mode,items=True,buy_friendship=True,offered=offered)
+                    state['screen']='shop'
+                    output=io.StringIO()
+                    # Generated icons are exactly 1:1. Other shared tests
+                    # exercise real rescaling; this matrix checks combinations.
+                    with patch('e7_shop_flow.np.linspace',return_value=np.array([1.])),patch('e7_shop_flow.read_ui_text',side_effect=lambda *_,**kwargs:app._fake_shop_ocr()),patch('e7_shop_flow.time.sleep'),contextlib.redirect_stdout(output):
+                        app.refreshShop()
+                    self.assertEqual(state['refreshes'],2)
+                    self.assertEqual([item.count for item in app.storage.inventory.values()],
+                                     [3 if name in group else 0 for name in names])
+                    self.assertEqual(sum(event[0]=='buy' for event in state['events']),3*len(group))
+                    self.assertEqual(app.storage.getTotalCost(),3*sum(price for name,_,price,_ in ITEM_ROWS if name in group))
+                    stats=[json.loads(line[12:]) for line in output.getvalue().splitlines() if line.startswith('E7GUI_STATS ')]
+                    self.assertEqual(stats[-1]['friendship'],3 if names[2] in group else 0)
+                    app._save_confirmation_failure.assert_not_called()
 
     def test_mixed_available_rows_and_purchased_updates_in_ocr_fallback_with_friendship_on_or_off(self):
         names=tuple(row[0] for row in ITEM_ROWS)

@@ -402,6 +402,57 @@ class GuiTests(unittest.TestCase):
         self.assertIn('budget = 750', self.config.read_text())
         self.app = gui.RefreshGui(); self.app.withdraw()  # tearDown destroys it
 
+    def test_bom_settings_survive_opening_and_saving(self):
+        # Notepad saved both files with a BOM. Startup must read them like save does, or the
+        # GUI opens on defaults and the next save writes those defaults over the real values.
+        self.config.write_text('﻿[Settings]\nbudget = 450\nstop_refresh_key = q\ntap_jitter = 0.07\n'
+                               '\n[Engine]\nkeep = yes\n', encoding='utf-8')
+        self.gui_config.write_text('﻿[GUI]\ncontrol_mode = ADB\ndevice = localhost:5555\ngold_cap = 300000\n',
+                                   encoding='utf-8')
+        self.app.destroy()
+        self.app = gui.RefreshGui(); self.app.withdraw()
+        self.assertEqual((self.app.budget.get(), self.app.stop_key.get(), self.app.gold_cap.get()),
+                         ('450', 'q', '300000'))
+        self.assertNotIn('could not', self.app.setting_notice.get())
+        with patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNotNone(self.app.save_settings())
+        error.assert_not_called()
+        parser = configparser.ConfigParser()
+        parser.read(self.config, encoding='utf-8-sig')
+        self.assertEqual((parser.get('Settings', 'budget'), parser.get('Settings', 'stop_refresh_key'),
+                          parser.get('Settings', 'tap_jitter'), parser.get('Engine', 'keep')),
+                         ('450', 'q', '0.07', 'yes'))
+        self.app.destroy()
+        self.app = gui.RefreshGui(); self.app.withdraw()  # and the saved file opens the same way
+        self.assertEqual((self.app.budget.get(), self.app.stop_key.get()), ('450', 'q'))
+
+    def test_save_settings_keeps_other_keys_and_never_truncates_on_a_failed_read(self):
+        # A BOM file (Notepad) with keys and a section the GUI does not own.
+        self.config.write_text('﻿[Settings]\ntap_jitter = 0.07\nbudget = 120\n\n[Engine]\nkeep = yes\n',
+                               encoding='utf-8')
+        self.app.budget.set('450')
+        with patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNotNone(self.app.save_settings())
+        error.assert_not_called()
+        parser = configparser.ConfigParser()
+        parser.read(self.config, encoding='utf-8')
+        self.assertEqual(parser.get('Settings', 'tap_jitter'), '0.07')
+        self.assertEqual(parser.get('Settings', 'budget'), '450')
+        self.assertEqual(parser.get('Engine', 'keep'), 'yes')
+        # Locked for a moment (antivirus, the engine rewriting it): report it and leave the file alone.
+        before = self.config.read_bytes()
+        real_open = Path.open
+        def locked(path, *args, **kwargs):
+            if path == gui.CONFIG_FILE and 'w' not in (args[0] if args else kwargs.get('mode', 'r')):
+                raise PermissionError('locked')
+            return real_open(path, *args, **kwargs)
+        self.app.budget.set('600')
+        with patch.object(Path, 'open', locked), patch.object(gui.messagebox, 'showerror') as error:
+            self.assertIsNone(self.app.save_settings())
+        error.assert_called_once()
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(self.config.with_suffix('.ini.tmp').exists())
+
     def test_friendship_toggle_persists_and_reports_current_points(self):
         self.assertFalse(self.app.buy_friendship.get())
         self.app.buy_friendship.set(True)
@@ -833,6 +884,25 @@ class GuiTests(unittest.TestCase):
         self.app = gui.RefreshGui()
         self.app.withdraw()
 
+    def _settle_layout(self, timeout=2.0):
+        """Run Tk until the debounced dashboard layout (35 ms) has been applied.
+
+        compact_history and where History sits are only current after it ran;
+        a slow machine can otherwise check them between the resize and the layout.
+        """
+        deadline = time.monotonic() + timeout
+        self.app.update()
+        while self.app._layout_job is not None and time.monotonic() < deadline:
+            time.sleep(.01)
+            self.app.update()
+        self.assertIsNone(self.app._layout_job, 'the dashboard layout never settled')
+
+    def _resize(self, width, height):
+        self.app.geometry(f'{width}x{height}')
+        self._settle_layout()
+        self.assertEqual((self.app.winfo_width(), self.app.winfo_height()), (width, height),
+                         'the window manager did not apply the test size')
+
     def test_close_with_a_pending_timer_on_a_child_widget(self):
         # A tooltip waits on its own button (button.after). Closing then must not
         # delete that timer's Tcl command twice ("can't delete Tcl command").
@@ -1213,9 +1283,11 @@ class GuiTests(unittest.TestCase):
             close.assert_not_called()
         with patch.object(gui.messagebox,'askyesno',return_value=True), \
                 patch.object(gui,'restart_as_administrator',side_effect=launch) as restart, \
-                patch.object(self.app,'_close') as close, patch.object(gui,'launch_engine') as engine:
+                patch.object(self.app,'_close') as close, patch.object(gui,'launch_engine') as engine, \
+                patch.object(gui,'DATA_DIR',gui.CONFIG_FILE.parent):
             self.app._offer_administrator_restart(settings)
-        restart.assert_called_once_with(gui.APP_DIR,parent=self.app.winfo_id())
+        # The elevated GUI gets this folder on its command line (another admin account, a fresh environment).
+        restart.assert_called_once_with(gui.APP_DIR,parent=self.app.winfo_id(),data_directory=gui.CONFIG_FILE.parent)
         close.assert_called_once(); engine.assert_not_called()
 
     def test_cancelled_or_failed_uac_keeps_app_open_with_retry_message(self):
@@ -1534,8 +1606,16 @@ class GuiTests(unittest.TestCase):
         self.pump_until(lambda: self.app.winfo_viewable() and self.app.winfo_width() > 1000)
         return self.app.geometry()
 
+    def topmost_requests(self, attributes):
+        return [call.args[1] for call in attributes.call_args_list if call.args[:1] == ('-topmost',) and len(call.args) > 1]
+
     def test_compact_tracker_shrinks_on_start_and_restores_on_stop(self):
         full = self.show_full_window()
+        # On X11, Tk reads -topmost back from the window manager, and Xvfb in CI has none:
+        # check what the tracker asked for, and the real state only on Windows.
+        spy = patch.object(self.app, 'attributes', wraps=self.app.attributes)
+        attributes = spy.start()
+        self.addCleanup(spy.stop)
         self.start_fake(stall=True)
         self.pump_until(lambda: self.app.tracker.active)
         self.app.update_idletasks()
@@ -1543,11 +1623,15 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.app.body_frame.winfo_ismapped())
         self.assertTrue(self.app.tracker.frame.winfo_ismapped())
         self.assertLess(self.app.winfo_height(), 200)
-        self.assertTrue(self.app.attributes('-topmost'))
+        self.assertEqual(self.topmost_requests(attributes)[-1:], [True])
+        if os.name == 'nt':
+            self.assertTrue(self.app.attributes('-topmost'))
         self.app.tracker.stop_button.invoke()
         self.pump_until(lambda: self.app.status.get() == 'Stopped')
         self.assertFalse(self.app.tracker.active)
-        self.assertFalse(self.app.attributes('-topmost'))
+        self.assertEqual(self.topmost_requests(attributes)[-1:], [False])
+        if os.name == 'nt':
+            self.assertFalse(self.app.attributes('-topmost'))
         self.app.update_idletasks()
         self.assertTrue(self.app.body_frame.winfo_ismapped())
         self.assertEqual(self.app.geometry().split('+')[0], full.split('+')[0])
@@ -1691,16 +1775,17 @@ class GuiTests(unittest.TestCase):
         self.app.deiconify()
         scale = self.app.ui_scale
         self.app.minsize(1, 1)
-        self.app.geometry(f'{round(1500*scale)}x{round(1100*scale)}')
-        self.app.update()
+        # Tk's default maximum is the screen size; a 1024x768 CI desktop would
+        # otherwise keep the large layout from ever being tried.
+        self.app.maxsize(round(4000*scale), round(4000*scale))
+        large, small = (round(1500*scale), round(1100*scale)), (round(1150*scale), round(700*scale))
+        self._resize(*large)
         self.assertFalse(self.app.compact_history)
-        self.app.geometry(f'{round(1150*scale)}x{round(700*scale)}')
-        self.app.update()
+        self._resize(*small)
         self.assertTrue(self.app.compact_history)
         self.app.notebook.select(self.app.history_tab)
-        self.app.update()
-        self.app.geometry(f'{round(1500*scale)}x{round(1100*scale)}')
-        self.app.update()
+        self._settle_layout()
+        self._resize(*large)
         self.assertFalse(self.app.compact_history)
         self.assertTrue(self.app.metrics.winfo_ismapped())
         self.assertTrue(self.app.history.winfo_ismapped())
@@ -1941,10 +2026,11 @@ time.sleep(30)
 
     def test_history_scrollbar_follows_actual_overflow(self):
         self.app.deiconify()
-        self.app.update()
+        self._settle_layout()  # a small screen moves History into its tab only once the layout ran
         if self.app.compact_history:
             self.app.notebook.select(self.app.history_tab)
-            self.app.update()
+            self._settle_layout()
+        self.assertTrue(self.app.history.winfo_ismapped())
         # Make all columns fit, then simulate a genuinely oversized column.
         columns = self.app.history['columns']
         for key in columns:

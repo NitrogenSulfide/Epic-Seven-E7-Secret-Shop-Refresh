@@ -48,7 +48,8 @@ from e7_connection import check_connection, ConnectionCheck, endpoint_key
 from e7_windows_capture import WindowsCapture
 from e7_user_data import (prepare_data_directory, ENVIRONMENT_VARIABLE as DATA_DIR_VARIABLE, needs_import_choice,
                           find_older_installs, default_search_roots, record_fresh_start, import_older_install,
-                          has_user_data, ImportRefused, default_data_directory)
+                          has_user_data, ImportRefused, default_data_directory, DATA_DIR_OPTION,
+                          pin_data_directory)
 import e7_window_state as window_state
 import e7_system_theme as system_theme
 import e7_retention as retention
@@ -70,6 +71,8 @@ DEFAULT_CONTROL_MODE = 'Background'
 POINTER_PAUSE_LIMIT = 10
 # The engine's MouseStopped reason when a Background dry run reaches Refresh (e7_background_refresh.py).
 DRY_RUN_PASSED = 'Dry run complete:'
+# Statuses whose message and report actions stay in view even in the shortest layout.
+CRITICAL_STATUSES = ('Needs attention', 'Paused', 'Waiting for game', 'Not ready', 'Not connected', 'Failed')
 POINTER_PAUSE_REASONS = ('The pointer is moving over the game window',  # engines before 0.2.4 (Windows, moving only)
                          'Move your mouse off the game window')         # any pointer over the game (Linux and Windows)
 
@@ -301,15 +304,21 @@ def configure_data_directory(directory, events=()):
     HISTORY_FILE = DATA_DIR / "ShopRefreshHistory" / "ADB_History.csv"
 
 
-def _read_gui_preferences(path):
+def _read_ini(path):
+    """Parse an INI the way every load and save here reads it: UTF-8 with or without a BOM
+    (Notepad adds one). A missing file is empty; any other failure raises, so a failed read
+    never turns into an empty file on the next save, and loading and saving agree."""
     parser = configparser.ConfigParser()
     try:
-        # A failed read must not turn into an empty file on the next save.
         with path.open(encoding='utf-8-sig') as stream:
             parser.read_file(stream)
     except FileNotFoundError:
         pass
     return parser
+
+
+def _read_gui_preferences(path):
+    return _read_ini(path)
 
 
 def _write_gui_preferences(path, parser):
@@ -907,33 +916,83 @@ class RefreshGui(tk.Tk):
     def _dp(self, value):
         return max(1, round(value * self.ui_scale))
 
-    def _screen_work_area(self):
-        if os.name == "nt":
+    # Where _screen_work_area asks: Windows' own work area, or X11 RandR monitors.
+    # Tests set it to check either path on any host.
+    _work_area_source = "windows" if os.name == "nt" else "x11"
+
+    def _screen_work_area(self, rect=None):
+        """(left, top, width, height) to fit windows into.
+
+        On Linux, the monitor showing most of rect (default: this window, or its
+        saved spot before it is shown), else the one under the pointer: Tk's
+        screen size there spans every monitor, dead zones beside a shorter one
+        included. The whole screen when RandR cannot say (Xvfb without RandR).
+        """
+        if self._work_area_source == "windows":
             try:
                 import ctypes
                 from ctypes import wintypes
-                rect = wintypes.RECT()
-                if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
-                    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+                work = wintypes.RECT()
+                if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):
+                    return work.left, work.top, work.right - work.left, work.bottom - work.top
             except (AttributeError, OSError):
                 pass
+        else:
+            area = window_state.pick_work_area(window_state.x11_monitor_work_areas(),
+                                               rect=rect or self._window_rect(), point=self._pointer_position())
+            if area is not None:
+                return area[0], area[1], area[2] - area[0], area[3] - area[1]
         return 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+
+    def _window_rect(self):
+        """(left, top, right, bottom) of this window on screen, or of its saved spot while hidden; or None."""
+        try:
+            if self.winfo_ismapped():
+                x, y = self.winfo_rootx(), self.winfo_rooty()
+                return x, y, x + self.winfo_width(), y + self.winfo_height()
+        except tk.TclError:
+            return None
+        parsed = window_state.parse_geometry(getattr(self, '_window_geometry', ''))
+        if parsed is None:
+            return None
+        width, height, x, y = parsed
+        return x, y, x + width, y + height
+
+    def _pointer_position(self):
+        try:
+            x, y = self.winfo_pointerxy()
+        except tk.TclError:
+            return None
+        return None if (x, y) == (-1, -1) else (x, y)  # -1, -1: the pointer is on another screen
+
+    def _window_sizes(self, area):
+        """(width, height, min_w, min_h) for a (left, top, right, bottom) work area."""
+        margin = self._dp(24)
+        width = min(self._dp(1500), area[2] - area[0] - margin * 2)
+        height = min(self._dp(940), area[3] - area[1] - margin * 2 - self._dp(32))
+        # Small work areas remain usable through scrolling rather than a minimum
+        # window size that extends beyond the monitor.
+        return width, height, min(self._dp(1100), width), min(self._dp(700), height)
 
     def _fit_initial_window(self):
         left, top, screen_width, screen_height = self._screen_work_area()
         margin = self._dp(24)
-        width = min(self._dp(1500), screen_width - margin * 2)
-        height = min(self._dp(940), screen_height - margin * 2 - self._dp(32))
-        # Small work areas remain usable through scrolling rather than a minimum
-        # window size that extends beyond the monitor.
-        min_w, min_h = min(self._dp(1100), width), min(self._dp(700), height)
-        self.minsize(min_w, min_h)
+        screen_area = (left, top, left + screen_width, top + screen_height)
+        width, height, min_w, min_h = self._window_sizes(screen_area)
         default_geometry = f"{width}x{height}+{left + (screen_width-width)//2}+{top + margin}"
         self._default_window_geometry = default_geometry
-        self._window_min_size = (min_w, min_h)
         saved_geometry = getattr(self, '_window_geometry', '')
         saved_maximized = bool(getattr(self, '_window_maximized', False))
-        work_area = (left, top, left + screen_width, top + screen_height)
+        # Each monitor gets the minimum size that fits it: a window restored onto a
+        # smaller monitor than Tk's pick must not keep the bigger one's minimum.
+        work_area = self._restore_work_area(saved_geometry, lambda area: self._window_sizes(area)[2:],
+                                            screen_area)
+        restore_min = self._window_sizes(work_area)[2:]
+        if saved_geometry and window_state.is_geometry_visible(
+                saved_geometry, min_size=restore_min, fallback_work_area=work_area):
+            min_w, min_h = restore_min
+        self.minsize(min_w, min_h)
+        self._window_min_size = (min_w, min_h)
         if saved_geometry and window_state.is_geometry_visible(
                 saved_geometry, min_size=(min_w, min_h), fallback_work_area=work_area):
             self.geometry(window_state.fit_geometry(saved_geometry, fallback_work_area=work_area))
@@ -946,6 +1005,18 @@ class RefreshGui(tk.Tk):
                 self._window_maximized = False
             elif saved_maximized:
                 window_state.set_window_maximized(self, True)
+
+    def _restore_work_area(self, saved_geometry, min_size, work_area):
+        """On Linux, the monitor where the saved window's title bar is reachable, else work_area.
+
+        min_size is a (width, height) or a function of a candidate work area giving one.
+
+        Windows checks its own monitors inside window_state.
+        """
+        if os.name == 'nt' or not saved_geometry:
+            return work_area
+        areas = window_state.x11_monitor_work_areas()
+        return window_state.pick_restore_work_area(areas, saved_geometry, min_size=min_size) or work_area
 
     def _enable_window_state_tracking(self):
         self._window_state_ready = True
@@ -1887,6 +1958,16 @@ class RefreshGui(tk.Tk):
         self.home_ui_banner.grid_remove()
         self._schedule_layout()
 
+    def _relayout_on_critical_change(self):
+        """Lay out again when the status starts or stops needing attention.
+
+        The short-window layout hides the session messages on the History and
+        Diagnostics tabs unless the status is critical; without this a failure
+        (and its Copy Report button) stayed hidden until something else moved.
+        """
+        if (self.status.get() in CRITICAL_STATUSES) != getattr(self, '_layout_critical', None):
+            self._schedule_layout()
+
     def _schedule_layout(self, _event=None):
         if getattr(self, 'tracker', None) is not None and self.tracker.active:
             return  # Hidden widgets report 1-pixel sizes; lay out after restore.
@@ -1926,6 +2007,12 @@ class RefreshGui(tk.Tk):
         for i, card in enumerate(self.metric_cards):
             row,column,span=(0,0,2) if columns==2 and i==0 else ((i+1)//2,(i+1)%2,1) if columns==2 else (i//columns,i%columns,1)
             card.grid(row=row,column=column,columnspan=span,sticky="nsew",padx=(0 if column==0 else self._dp(6),0),pady=(0,self._dp(6) if columns<5 else 0))
+            # A caption wider than its card (a wider fallback font such as DejaVu
+            # Sans, or a long translation) wraps instead of being cut off.
+            card_width = width*span/columns - (self._dp(6) if column else 0)
+            icon = self.metric_icons[i]
+            caption_width = card_width - self._dp(20) - (icon.winfo_reqwidth() + self._dp(8) if icon else 0)
+            self.metric_captions[i].configure(wraplength=max(self._dp(60), int(caption_width)))
         # Measure both messages even when detail is hidden in a short window,
         # so hiding it cannot flip the layout back and forth on the next pass.
         banner_height = 0 if self.home_ui_hint_dismissed else self.home_ui_banner.winfo_reqheight() + self._dp(6)
@@ -1952,11 +2039,17 @@ class RefreshGui(tk.Tk):
         top_height = sum(widget.winfo_reqheight() for widget in (self.session_title, self.metrics, self.progress_frame)) + messages_height + self._dp(40)
         condensed = compact and inner_height < top_height + self.table_rowheight*2 + self._dp(90)
         self.session_title.grid_remove() if condensed else self.session_title.grid()
-        critical_detail = self.status.get() in ('Needs attention', 'Paused', 'Waiting for game', 'Not ready', 'Not connected', 'Failed')
+        critical_detail = self.status.get() in CRITICAL_STATUSES
+        self._layout_critical = critical_detail  # a status crossing this line lays out again
         self.detail_label.grid_remove() if condensed and not critical_detail else self.detail_label.grid()
         content_selected = compact and self.notebook.select() != self.notebook.tabs()[0]
         for widget in (self.metrics, self.progress_frame):
             widget.grid_remove() if content_selected else widget.grid()
+        # A short window (1920 x 1080 at 200%) still squeezed History below two rows
+        # under the reminder banner; it returns with the Activity tab, and a
+        # problem that needs attention keeps its message in view.
+        hide_messages = condensed and content_selected and not critical_detail
+        self.session_messages.grid_remove() if hide_messages else self.session_messages.grid()
         self.right_panel.rowconfigure(4, minsize=self.table_rowheight*(2 if condensed else 3)+self._dp(55))
 
     def _play_session_sound(self, outcome):
@@ -2437,11 +2530,13 @@ class RefreshGui(tk.Tk):
         ThemeHint(self.open_failure_button, lambda: t('diagnostics.open_pictures_hint'))
         self.report_actions.grid_remove()
         self.status.trace_add('write', lambda *_: self._show_report_actions())
+        self.status.trace_add('write', lambda *_: self._relayout_on_critical_change())
         self.metrics = metrics = ttk.Frame(right)
         metrics.bind("<Configure>", self._schedule_layout)
         metrics.grid(row=2, column=0, sticky="ew")
         self.metric_cards = []
         self.metric_captions = []
+        self.metric_icons = []
         self.currency_images = currency_icons(self, ASSET_DIR, dp(34))
         self.currency_labels = {}
         for i, (label, var, key) in enumerate(((t('session.elapsed'), self.elapsed, None), (t('session.skystone_spent'), self.spent_display, 'spent'), (t('session.covenant_buys'), self.covenant, 'covenant'), (t('session.mystic_buys'), self.mystic, 'mystic'),(t('session.friendship_buys'),self.friendship,'friendship'))):
@@ -2449,11 +2544,13 @@ class RefreshGui(tk.Tk):
             card = ttk.Frame(metrics, padding=dp(10))
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
             column = 0
+            icon = None
             if key in self.currency_images:
                 icon = ttk.Label(card, image=self.currency_images[key])
                 icon.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0,dp(8)))
                 self.currency_labels[key] = icon
                 column = 1
+            self.metric_icons.append(icon)
             caption = ttk.Label(card, text=label, font=self.heading_font)
             caption.grid(row=0,column=column,sticky='w')
             self.metric_captions.append(caption)
@@ -2672,8 +2769,9 @@ class RefreshGui(tk.Tk):
 
     def _read_config(self):
         try:
-            parser = configparser.ConfigParser()
-            parser.read(CONFIG_FILE)
+            # The same reader as save_settings: a BOM file that loaded as defaults would
+            # otherwise be read fine on save and have its budget and stop key overwritten.
+            parser = _read_ini(CONFIG_FILE)
             if parser.has_section("Settings"):
                 settings = parser["Settings"]
                 for key, var in (("tap_sleep", self.tap_sleep), ("budget", self.budget), ("stop_refresh_key", self.stop_key)):
@@ -2688,8 +2786,7 @@ class RefreshGui(tk.Tk):
         except (OSError, ValueError, configparser.Error) as exc:
             self.setting_notice.set(t('settings.read_error', error=exc))
         try:
-            parser = configparser.ConfigParser()
-            parser.read(GUI_CONFIG_FILE)
+            parser = _read_ini(GUI_CONFIG_FILE)
             self.gold_cap.set(clamp_saved_amount(parser.get('GUI', 'gold_cap', raw=True, fallback=''), MAX_GOLD_CAP))
             pause_seconds = clamp_pause_limit(parser.get('GUI', 'pause_limit', raw=True, fallback=str(POINTER_PAUSE_LIMIT)))
             self._last_valid_pause_limit = self._saved_pause_limit = pause_seconds
@@ -3074,8 +3171,9 @@ class RefreshGui(tk.Tk):
             return None  # imported files wait for the restart; nothing is written over them
         try:
             settings = settings or self._settings()
-            parser = configparser.ConfigParser()
-            parser.read(CONFIG_FILE)
+            # Not parser.read(): it swallows open errors (a file locked for a moment), and
+            # the parser written back would erase tap_jitter and the rest.
+            parser = _read_ini(CONFIG_FILE)
             if not parser.has_section("Settings"):
                 parser.add_section("Settings")
             parser["Settings"].update({"tap_sleep": str(settings.tap_sleep), "budget": str(settings.budget), "stop_refresh_key": settings.stop_key, "random_offset": str(settings.random_offset)})
@@ -3427,7 +3525,8 @@ class RefreshGui(tk.Tk):
         if self.save_settings(settings) is None:
             return
         try:
-            restart_as_administrator(APP_DIR, parent=self.winfo_id())
+            # Pinned: an administrator account other than this user's would open its own folder.
+            restart_as_administrator(APP_DIR, parent=self.winfo_id(), data_directory=DATA_DIR)
         except ElevationCancelled as error:
             self._set_connection_warning(str(error) + t('startup.elevation_retry'), reveal=True)
             return
@@ -4674,13 +4773,17 @@ def main(argv=None, *, _keep_crash_hooks_on_error=False):
     parser.add_argument('--verify', action='store_true', help=t('startup.cli_verify'))
     parser.add_argument('--verification-report', metavar='FILE', help=t('startup.cli_verification_report'))
     parser.add_argument('--wait-for-instance', action='store_true', help=t('startup.cli_wait_for_instance'))
+    # Set by the administrator restart; not a player option, so no translated help.
+    parser.add_argument(DATA_DIR_OPTION, metavar='FOLDER', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    pinned_data = pin_data_directory(args.data_dir)
     location = None
     events = []
     try:
         configure_engine_directory(resolve_engine_directory(args.engine_dir))
         if not args.verify:  # the offline check never creates or migrates user data
-            location = prepare_data_directory(APP_DIR)
+            # A pinned folder goes in as a Path, never back through environment expansion.
+            location = prepare_data_directory(APP_DIR, pinned_data)
             events = list(location.events)
         if args.verify:
             from e7_appearance import Image

@@ -6,7 +6,8 @@ update meant copying that folder by hand. They now live in a per-user folder:
 
 * Windows: %LOCALAPPDATA%\\E7 Secret Shop Refresh
 * Linux:   $XDG_DATA_HOME/e7-shop-refresh (default ~/.local/share/e7-shop-refresh)
-* E7_DATA_DIR overrides both.
+* E7_DATA_DIR overrides both, and --data-dir (set by the GUI's administrator
+  restart, which UAC starts with a fresh environment) overrides E7_DATA_DIR.
 
 On first start the files are copied once from the old engine folder. The old
 folder is never changed or deleted; a second copy also goes to
@@ -34,6 +35,11 @@ import uuid
 APP_FOLDER_WINDOWS = 'E7 Secret Shop Refresh'
 APP_FOLDER_POSIX = 'e7-shop-refresh'
 ENVIRONMENT_VARIABLE = 'E7_DATA_DIR'
+DATA_DIR_OPTION = '--data-dir'  # GUI command-line option that pins the folder for one run
+# '1' when E7_DATA_DIR holds a folder already resolved from --data-dir: take it as written, so
+# a literal $NAME or %NAME% in a folder name is not expanded again (in another account's
+# environment, after the UAC restart) by this run or the copies it starts.
+LITERAL_VARIABLE = 'E7_DATA_DIR_LITERAL'
 # The user data that used to sit in the engine folder.
 MIGRATED_ITEMS = ('ADBconfig.ini', 'ShopRefreshGUI.ini', 'ShopRefreshHistory')
 MARKER = 'migrated-from-runtime.json'
@@ -58,7 +64,10 @@ class DataLocation:
 def default_data_directory(environ=None, os_name=None, home=None):
     environ = os.environ if environ is None else environ
     os_name = os.name if os_name is None else os_name
-    selected = os.path.expandvars((environ.get(ENVIRONMENT_VARIABLE) or '').strip()).strip()
+    selected = (environ.get(ENVIRONMENT_VARIABLE) or '').strip()
+    if selected and (environ.get(LITERAL_VARIABLE) or '').strip() == '1':
+        return Path(selected).absolute()
+    selected = os.path.expandvars(selected).strip()
     if selected:
         # Absolute, so the engine (started in the engine folder) uses the same place.
         return Path(selected).expanduser().absolute()
@@ -72,6 +81,25 @@ def default_data_directory(environ=None, os_name=None, home=None):
     # XDG says a relative XDG_DATA_HOME is invalid and must be ignored.
     base = Path(base) if base and PurePosixPath(base).is_absolute() else user_home() / '.local' / 'share'
     return base / APP_FOLDER_POSIX
+
+
+def pin_data_directory(folder, environ=None):
+    """Use folder for this run (from --data-dir), as if E7_DATA_DIR named it.
+
+    The folder is taken literally: the restarting copy already resolved it, so
+    no $NAME, %NAME% or ~ in it is expanded again. Written into the environment
+    (with LITERAL_VARIABLE), so the engine, a language restart and an update
+    handover keep the same folder. Returns the absolute folder, or None for an
+    empty value (nothing is changed then).
+    """
+    environ = os.environ if environ is None else environ
+    text = (folder or '').strip() if isinstance(folder, str) else folder
+    if not text:
+        return None
+    pinned = Path(text).absolute()
+    environ[ENVIRONMENT_VARIABLE] = str(pinned)
+    environ[LITERAL_VARIABLE] = '1'
+    return pinned
 
 
 def _remove_tree(folder):

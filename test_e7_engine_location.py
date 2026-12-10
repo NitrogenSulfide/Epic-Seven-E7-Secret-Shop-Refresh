@@ -20,7 +20,9 @@ class EngineLocationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="e7 location ")
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Resolved like the paths under test: a Windows runner's TEMP can be an
+        # 8.3 short path (C:\Users\RUNNER~1) that resolve() expands.
+        self.root = Path(self.temporary.name).resolve()
         self.saved = self.root / "engine-location.ini"
         names = ("APP_DIR", "ENGINE_EXE", "ADB_EXE", "CONFIG_FILE", "GUI_CONFIG_FILE", "HISTORY_FILE",
                  "DATA_DIR", "DATA_EVENTS")

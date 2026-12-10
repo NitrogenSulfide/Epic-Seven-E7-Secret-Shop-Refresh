@@ -561,7 +561,9 @@ class ImportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='e7 import 日本語 ')
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # Resolved like the paths in the messages under test: a Windows runner's
+        # TEMP can be an 8.3 short path (C:\Users\RUNNER~1) that resolve() expands.
+        self.root = Path(temporary.name).resolve()
         self.old = older_install(self.root / 'Desktop' / 'E7 0.2.7', budget=450)
         self.data = self.root / 'LocalAppData' / 'E7 Secret Shop Refresh'
         self.legacy = self.root / 'E7 0.2.8' / 'runtime'  # the new extract: nothing to move
@@ -901,6 +903,50 @@ class ImportTests(unittest.TestCase):
         self.assertFalse(data.needs_import_choice(location))
 
 
+class PinDataDirectoryTests(unittest.TestCase):
+    def test_pin_sets_an_absolute_environment_value_used_by_the_default(self):
+        environ = {'E7_DATA_DIR': '/elsewhere', 'LOCALAPPDATA': r'C:\Users\Admin\AppData\Local'}
+        with tempfile.TemporaryDirectory() as folder:
+            pinned = data.pin_data_directory(str(Path(folder) / 'settings'), environ)
+            self.assertTrue(pinned.is_absolute())
+            self.assertEqual(environ['E7_DATA_DIR'], str(pinned))
+            self.assertEqual(data.default_data_directory(environ, os_name='nt'), pinned)
+
+    def test_relative_pin_is_made_absolute_against_the_current_folder(self):
+        environ = {}
+        pinned = data.pin_data_directory('relative settings', environ)
+        self.assertEqual(pinned, Path('relative settings').absolute())
+        self.assertEqual(environ['E7_DATA_DIR'], str(pinned))
+
+    def test_a_pinned_folder_named_like_a_variable_is_never_expanded(self):
+        # The elevated account may define these; the folder name is literal text.
+        for name in ('$E7_WAVE2_USER', '%E7_WAVE2_USER%', '~settings'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                literal = Path(folder) / name / 'settings'
+                environ = {'E7_WAVE2_USER': 'other-account', 'HOME': '/home/other'}
+                with patch.dict(os.environ, environ):
+                    pinned = data.pin_data_directory(str(literal), environ)
+                    self.assertEqual(pinned, literal)
+                    self.assertEqual(environ['E7_DATA_DIR_LITERAL'], '1')
+                    for os_name in ('nt', 'posix'):  # the engine, a language restart, an update handover
+                        self.assertEqual(data.default_data_directory(environ, os_name=os_name), literal)
+
+    def test_a_user_set_folder_still_expands_variables(self):
+        # An absolute base on this platform: '/srv/e7' would gain a drive (D:\srv\e7) on Windows.
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            environ = {'E7_DATA_DIR': '$E7_WAVE2_BASE/settings', 'E7_WAVE2_BASE': str(base)}
+            with patch.dict(os.environ, environ):
+                for os_name in ('nt', 'posix'):
+                    self.assertEqual(data.default_data_directory(environ, os_name=os_name), base / 'settings')
+
+    def test_empty_or_missing_value_changes_nothing(self):
+        for value in (None, '', '   '):
+            environ = {'E7_DATA_DIR': 'kept'}
+            self.assertIsNone(data.pin_data_directory(value, environ))
+            self.assertEqual(environ, {'E7_DATA_DIR': 'kept'})
+
+
 class GuiWiringTests(unittest.TestCase):
     def setUp(self):
         import e7_shop_refresh_gui as gui
@@ -959,6 +1005,60 @@ class GuiWiringTests(unittest.TestCase):
         self.offer.assert_called_once_with(self.data)
         self.assertEqual(observed, [['Imported settings and history from somewhere.']])
 
+    def test_data_dir_option_from_the_administrator_restart_wins_over_the_environment(self):
+        # UAC approved with another administrator account: that account's E7_DATA_DIR or
+        # LOCALAPPDATA must not replace the folder the restart pinned.
+        other = self.root / 'admin account data'
+        self.data.mkdir()
+        (self.data / 'ShopRefreshGUI.ini').write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
+        seen = {}
+        gui = self.gui
+
+        class FakeGui:
+            def __init__(self):
+                seen['data'], seen['environ'] = gui.DATA_DIR, os.environ.get('E7_DATA_DIR')
+
+            def finish_update_handover(self):
+                pass
+
+            def schedule_update_check(self):
+                pass
+
+            def mainloop(self):
+                pass
+
+        with patch.dict(os.environ, {'E7_DATA_DIR': str(other)}), patch.object(gui, 'RefreshGui', FakeGui):
+            self.assertEqual(gui.main(['--engine-dir', str(self.engine), '--data-dir', str(self.data)]), 0)
+        self.assertEqual(Path(seen['data']), self.data.absolute())
+        self.assertEqual(seen['environ'], str(self.data.absolute()))  # the engine and later restarts agree
+        self.assertFalse(other.exists())
+        self.offer.assert_not_called()
+
+    def test_data_dir_option_with_a_variable_like_folder_name_opens_that_folder(self):
+        literal = self.root / '$E7_WAVE2_USER' / 'data'
+        literal.mkdir(parents=True)
+        (literal / 'ShopRefreshGUI.ini').write_text('[GUI]\ncontrol_mode = ADB\n', encoding='utf-8')
+        seen = {}
+        gui = self.gui
+
+        class FakeGui:
+            def __init__(self):
+                seen['data'] = gui.DATA_DIR
+
+            def finish_update_handover(self):
+                pass
+
+            def schedule_update_check(self):
+                pass
+
+            def mainloop(self):
+                pass
+
+        with patch.dict(os.environ, {'E7_WAVE2_USER': 'other-account'}), patch.object(gui, 'RefreshGui', FakeGui):
+            self.assertEqual(gui.main(['--engine-dir', str(self.engine), '--data-dir', str(literal)]), 0)
+            self.assertEqual(os.environ['E7_DATA_DIR'], str(literal))
+        self.assertEqual(Path(seen['data']), literal)
+
     def test_migration_from_own_runtime_does_not_ask(self):
         self.run_main()
         self.offer.assert_not_called()
@@ -988,6 +1088,9 @@ class GuiWiringTests(unittest.TestCase):
         class Closed:
             def __init__(self, *args, **kwargs):
                 self.choice = None
+
+            def winfo_exists(self):
+                return False  # already closed: offer_older_settings does not wait on it
 
         with patch.object(self.gui.tk, 'Tk'), patch.object(self.gui, 'enable_dpi_awareness'), \
                 patch.object(self.gui, 'older_installs', return_value=[]), \

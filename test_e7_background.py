@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -456,6 +458,184 @@ class XGameWindowFindTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not found'):
             finder._find()
 
+
+try:
+    import Xlib.display  # noqa: F401  (python-xlib: Linux requirements only)
+    from Xlib import error as xerror
+except ImportError:
+    xerror = None
+
+
+@unittest.skipIf(xerror is None, 'python-xlib is not installed')
+class XGameWindowLifetimeTest(unittest.TestCase):
+    """The GUI rescans every 10 s; a miss must not leak an X connection, a closed game must not crash."""
+
+    def display(self, *game_windows):
+        def node(cls=(), name=None, children=()):
+            w = mock.Mock(); w.get_wm_class.return_value = cls; w.get_wm_name.return_value = name
+            w.query_tree.return_value.children = list(children); return w
+        games = [node(('steam_app_5019180',), 'Epic Seven') for _ in game_windows]
+        root = node(children=games)
+        root.id = 1
+        for game in games:
+            game.query_tree.return_value.parent = root
+        display = mock.Mock()
+        display.screen.return_value.root = root
+        return display, games
+
+    def test_a_scan_that_finds_no_game_closes_its_display(self):
+        display, _ = self.display()
+        with mock.patch('Xlib.display.Display', return_value=display):
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                bg.XGameWindow()
+        display.close.assert_called_once_with()
+
+    def test_two_games_or_an_x_error_while_searching_also_close_it(self):
+        display, _ = self.display(True, True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            with self.assertRaisesRegex(ValueError, 'More than one'):
+                bg.XGameWindow()
+        display.close.assert_called_once_with()
+        display, games = self.display(True)
+        games[0].query_tree.side_effect = xerror.BadWindow(display, b'\x00' * 32)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            with self.assertRaises(xerror.BadWindow):
+                bg.XGameWindow()  # the frame lookup failed after the game closed
+        display.close.assert_called_once_with()
+
+    def test_a_found_game_keeps_its_display_and_a_borrowed_display_is_never_closed(self):
+        display, games = self.display(True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            window = bg.XGameWindow()
+        self.assertIs(window.window, games[0])
+        display.close.assert_not_called()
+        borrowed, _ = self.display()
+        with self.assertRaises(ValueError):
+            bg.XGameWindow(display=borrowed)
+        borrowed.close.assert_not_called()
+
+    def test_a_game_closed_between_checks_stops_cleanly(self):
+        display, games = self.display(True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            window = bg.XGameWindow()
+        games[0].get_geometry.return_value = mock.Mock(width=1920, height=1080)
+        self.assertEqual(window.size(), (1920, 1080))
+        games[0].get_geometry.side_effect = xerror.BadDrawable(display, b'\x00' * 32)
+        with self.assertRaisesRegex(MouseStopped, 'closed'):
+            window.size()
+        games[0].get_geometry.side_effect = None
+        games[0].get_image.side_effect = xerror.BadMatch(display, b'\x00' * 32)
+        with self.assertRaisesRegex(MouseStopped, 'closed during capture'):
+            window.capture()
+
+    def test_guard_turns_a_vanished_window_into_mouse_stopped(self):
+        window = FakeWindow()
+        game, _, _ = make(window=window)
+        window.size = mock.Mock(side_effect=MouseStopped('The game window closed. Background session stopped.'))
+        with self.assertRaisesRegex(MouseStopped, 'closed'):
+            game.guard()
+
+
+    def test_a_bug_is_not_mistaken_for_a_closed_window(self):
+        display, games = self.display(True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            window = bg.XGameWindow()
+        games[0].get_geometry.side_effect = AttributeError('bug in our code')
+        with self.assertRaisesRegex(AttributeError, 'bug in our code'):
+            window.size()
+        games[0].get_attributes.side_effect = AttributeError('bug in our code')
+        with self.assertRaisesRegex(AttributeError, 'bug in our code'):
+            window.problem()
+        games[0].get_geometry.side_effect = None
+        games[0].get_geometry.return_value = mock.Mock(width=4, height=4)
+        games[0].get_image.side_effect = AttributeError('bug in our code')
+        with self.assertRaisesRegex(AttributeError, 'bug in our code'):
+            window.capture()
+
+    def test_a_destroyed_window_stops_the_guard_at_once_instead_of_pausing(self):
+        display, games = self.display(True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            window = bg.XGameWindow()
+        games[0].get_geometry.return_value = mock.Mock(width=1920, height=1080)
+        games[0].get_attributes.side_effect = xerror.BadWindow(display, b'\x00' * 32)
+        with self.assertRaisesRegex(MouseStopped, 'closed'):
+            window.problem()
+        game = bg.BackgroundGame(lambda: True, window=window, wine=FakeWine((1920, 1080)), pause_limit=60)
+        started = time.monotonic()
+        with mock.patch('builtins.print'), self.assertRaisesRegex(MouseStopped, 'closed'):
+            game.guard()
+        self.assertLess(time.monotonic() - started, 5)  # not the 60 s pause limit
+        games[0].get_attributes.side_effect = xerror.ConnectionClosedError('Display')
+        with self.assertRaisesRegex(MouseStopped, 'closed'):
+            window.problem()  # the X server went away: also permanent
+
+    def test_close_closes_only_an_owned_display_once_and_a_failing_close_keeps_the_setup_error(self):
+        display, _ = self.display(True)
+        with mock.patch('Xlib.display.Display', return_value=display):
+            window = bg.XGameWindow()
+        window.close(); window.close()
+        display.close.assert_called_once_with()
+        borrowed, _ = self.display(True)
+        bg.XGameWindow(display=borrowed).close()
+        borrowed.close.assert_not_called()
+        broken, _ = self.display()
+        broken.close.side_effect = xerror.ConnectionClosedError('Display')
+        with mock.patch('Xlib.display.Display', return_value=broken):
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                bg.XGameWindow()
+        broken.close.assert_called_once_with()
+
+
+@unittest.skipIf(os.name == 'nt', 'the X11 window is the Linux path')
+class BackgroundGameOwnedWindowTest(unittest.TestCase):
+    """The engine opens the game's X connection through BackgroundGame; it must close it."""
+
+    class OwnedWindow(FakeWindow):
+        def __init__(self, size=(3840, 2016), close_error=None):
+            super().__init__(size)
+            self.closed, self.close_error = 0, close_error
+
+        def close(self):
+            self.closed += 1
+            if self.close_error:
+                raise self.close_error
+
+    def start(self, window, wine, **kwargs):
+        with mock.patch.object(bg, 'XGameWindow', return_value=window), mock.patch('builtins.print'):
+            return bg.BackgroundGame(lambda: True, wine=wine, session=SimpleNamespace(client='Steam'), **kwargs)
+
+    def test_normal_close_closes_the_helper_and_the_window(self):
+        window, wine = self.OwnedWindow(), FakeWine()
+        game = self.start(window, wine)
+        game.close(); game.close()
+        self.assertTrue(wine.closed)
+        self.assertEqual(window.closed, 1)
+
+    def test_a_borrowed_window_is_left_open(self):
+        window = self.OwnedWindow()
+        with mock.patch('builtins.print'):
+            bg.BackgroundGame(lambda: True, window=window, wine=FakeWine()).close()
+        self.assertEqual(window.closed, 0)
+
+    def test_setup_failures_close_the_window_and_keep_their_own_error(self):
+        class BrokenWine(FakeWine):
+            def find(self):
+                raise MouseStopped('helper did not start')
+        cases = ((FakeWine((1280, 720)), ValueError, 'Display scaling'),
+                 (BrokenWine(), MouseStopped, 'helper did not start'))
+        for wine, error, text in cases:
+            for close_error in (None, OSError('close failed too')):
+                with self.subTest(error=error, close_error=close_error):
+                    window = self.OwnedWindow(close_error=close_error)
+                    with self.assertRaisesRegex(error, text):
+                        self.start(window, wine)
+                    self.assertEqual(window.closed, 1)
+                    self.assertTrue(wine.closed)
+        window = self.OwnedWindow()
+        with mock.patch.object(bg, 'WineInput', side_effect=OSError('no wine')), \
+                self.assertRaisesRegex(OSError, 'no wine'):
+            self.start(window, None)
+        self.assertEqual(window.closed, 1)
 
 class LinuxBackgroundGuiLabelTest(unittest.TestCase):
     def test_background_mode_label_and_linux_target_names_support_stove(self):

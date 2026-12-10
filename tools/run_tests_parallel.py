@@ -12,7 +12,11 @@ tools/run_tests_hidden_desktop.py; child processes inherit the hidden desktop.
     python tools/run_tests_parallel.py $(python tools/pick_tests.py main)
 
 With no modules (including an empty picker result) it runs the full suite.
-Exit status is 0 only when every job passed.
+A script-style module that ends on an uncaught unittest.SkipTest (a
+Windows-only check elsewhere) counts as skipped; the script runs through a
+small wrapper that catches that exception type, so no output text can fake it. Each job may run E7_TEST_JOB_TIMEOUT
+seconds (default 1800, or 300 when CI is set) before it fails as hung.
+Exit status is 0 only when every job passed or was skipped.
 """
 import argparse
 import json
@@ -20,15 +24,50 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMINGS = ROOT / '.local-state' / 'test-timings.json'
-SUMMARY = re.compile(r'^(Ran \d+ tests? in [\d.]+s|OK.*|FAILED.*|NO TESTS RAN)$', re.M)
+# Fallback timings for a fresh checkout (CI has no timings file), so the slowest module is
+# still split per test instead of running whole against the per-job timeout.
+SEED_TIMINGS = {'test_e7_shared_flow': 260.0, 'test_e7_input_trace': 40.0, 'test_e7_shop_refresh_gui': 36.0}
+SUMMARY = re.compile(r'^(Ran \d+ tests? in [\d.]+s|OK.*|FAILED.*|NO TESTS RAN|SKIPPED.*)$', re.M)
 NO_TESTS = 5  # unittest's exit status (Python 3.12+) when nothing was collected
-JOB_TIMEOUT = 1800  # seconds; a hung GUI test fails its job instead of stalling the run
+# Script-style modules have no unittest runner, so they run under this wrapper: only a real,
+# uncaught unittest.SkipTest gives the reserved exit status plus a line carrying this job's
+# private token (a script exiting with that status, or printing such a line, cannot know it).
+SCRIPT_SKIPPED = 75
+SCRIPT_SKIP_TOKEN = 'E7_SCRIPT_SKIP_TOKEN'
+SCRIPT_WRAPPER = f'''
+import os, runpy, sys, unittest
+path, token = sys.argv[1], os.environ.pop({SCRIPT_SKIP_TOKEN!r}, '')
+sys.argv = [path]
+sys.path[0] = os.path.dirname(os.path.abspath(path))  # as for python path
+try:
+    runpy.run_path(path, run_name='__main__')
+except unittest.SkipTest as error:
+    reason = ' '.join(str(error).split())  # one line, whatever line breaks the message holds
+    print(f'E7SCRIPTSKIP {{token}} {{reason}}', flush=True)
+    sys.exit({SCRIPT_SKIPPED})
+'''
+
+
+def job_timeout(environ=None):
+    """Seconds one job may run before a hung GUI test fails it instead of stalling the run."""
+    environ = os.environ if environ is None else environ
+    try:
+        value = float(environ.get('E7_TEST_JOB_TIMEOUT') or 0)
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    return 300 if (environ.get('CI') or '').strip().lower() in ('1', 'true', 'yes') else 1800
+
+
+JOB_TIMEOUT = job_timeout()
 LIST_IDS = '''
 import sys, unittest
 def walk(suite):
@@ -61,8 +100,8 @@ def load_timings():
     try:
         data = json.loads(TIMINGS.read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    return {**SEED_TIMINGS, **(data if isinstance(data, dict) else {})}
 
 
 def save_timings(timings):
@@ -75,8 +114,8 @@ def save_timings(timings):
         pass
 
 
-def _run(python, args, name, merge=True):
-    env = dict(os.environ, PYTHONUNBUFFERED='1')
+def _run(python, args, name, merge=True, extra_env=None):
+    env = dict(os.environ, PYTHONUNBUFFERED='1', **(extra_env or {}))
     # A per-job single-instance name, so parallel GUI tests never see each other's mutex.
     env['E7GUI_INSTANCE_NAME'] = f'E7GUITests-{name}-{os.getpid()}'
     try:
@@ -90,11 +129,27 @@ def _run(python, args, name, merge=True):
         return subprocess.CompletedProcess(args, 124, output + f'\nTimed out after {JOB_TIMEOUT}s.')
 
 
+def script_skip_reason(returncode, output, token):
+    """The reason when the wrapper caught unittest.SkipTest for this job's token, else None."""
+    if returncode != SCRIPT_SKIPPED or not token:
+        return None
+    lines = [line.strip() for line in (output or '').splitlines() if line.strip()]
+    marker = f'E7SCRIPTSKIP {token}'
+    if not lines or not (lines[-1] == marker or lines[-1].startswith(marker + ' ')):
+        return None
+    return lines[-1][len(marker):].strip() or 'skipped'
+
+
 def run_job(python, name):
     """Run one module or one test id; a script-style module runs as a script."""
     started = time.monotonic()
     if is_script_style(name):
-        result = _run(python, [str(module_path(name))], name)
+        token = secrets.token_hex(16)
+        result = _run(python, ['-c', SCRIPT_WRAPPER, str(module_path(name))], name,
+                      extra_env={SCRIPT_SKIP_TOKEN: token})
+        reason = script_skip_reason(result.returncode, result.stdout, token)
+        if reason is not None:
+            result = subprocess.CompletedProcess(result.args, 0, f'SKIPPED ({reason})')
     else:
         result = _run(python, ['-m', 'unittest', name], name)
         if result.returncode == NO_TESTS:  # a module whose tests vanished is a failure, not a pass
@@ -140,14 +195,18 @@ def main(argv=None):
     jobs = list(dict.fromkeys(jobs))
     jobs.sort(key=lambda name: -timings.get(name, 60.0))  # unknown jobs go early
     started = time.monotonic()
-    failed = []
+    failed, skipped = [], []
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         futures = [pool.submit(run_job, args.python, job) for job in jobs]
         for future in as_completed(futures):
             name, code, seconds, output = future.result()
             timings[name] = round(seconds, 1)
             summary = ' '.join(SUMMARY.findall(output)) or f'exit {code}'
-            print(f'{"PASS" if code == 0 else "FAIL"}  {name[:70]:<70} {seconds:6.1f}s  {summary}', flush=True)
+            label = 'FAIL' if code else 'SKIP' if output.startswith('SKIPPED') else 'PASS'
+            # The whole name: split jobs differ only at the end, and it is what reruns one.
+            print(f'{label}  {name:<70} {seconds:6.1f}s  {summary}', flush=True)
+            if label == 'SKIP':
+                skipped.append(name)
             if code != 0:
                 failed.append((name, output))
     for module in modules:  # a split module's time is the sum of its parts, so it stays split
@@ -159,8 +218,9 @@ def main(argv=None):
         print(f'\n===== {name} =====')
         print(output[-6000:])
     total = time.monotonic() - started
-    print(f'\n{len(jobs) - len(failed)}/{len(jobs)} jobs ({len(modules)} modules) passed in {total:.0f}s '
-          f'with {args.jobs} jobs.' + (f' Failed: {", ".join(n for n, _ in failed)}' if failed else ''))
+    print(f'\n{len(jobs) - len(failed) - len(skipped)}/{len(jobs)} jobs ({len(modules)} modules) passed'
+          + (f', {len(skipped)} skipped' if skipped else '') + f' in {total:.0f}s with {args.jobs} jobs.'
+          + (f' Failed: {", ".join(n for n, _ in failed)}' if failed else ''))
     return 1 if failed else 0
 
 
