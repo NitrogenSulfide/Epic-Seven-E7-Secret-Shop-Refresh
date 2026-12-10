@@ -1,5 +1,5 @@
 """Same action loop through fake ADB/Windows transports. Never access a game."""
-import contextlib,io,itertools,json,random,unittest
+import contextlib,gc,io,itertools,json,random,unittest
 import threading
 import tempfile
 from types import SimpleNamespace
@@ -72,11 +72,29 @@ class SharedFlowTests(unittest.TestCase):
         return self.attach_fake_shop(app, mode, width, wallpaper, items, height, offered, home_control)
 
     def attach_fake_shop(self, app, mode, width=1920, wallpaper=None, items=False, height=None, offered=None, home_control='epic-pass'):
+        # Each fake app and its transport closures refer to each other, so a
+        # finished one (about 100 MB of frames and templates) waits for a full
+        # garbage collection. Collect now, or a long matrix grows past 2 GB.
+        gc.collect()
         app.read_navigation_text=Mock(return_value=dict(text='',words=[]))
         app.storage.writeToCSV=Mock();app._save_home_failure=Mock(return_value=False);app._save_confirmation_failure=Mock(return_value=False)
         wallpaper=base_image() if wallpaper is None else wallpaper
         state=dict(screen='hidden',bought=set(),refreshes=0,events=[],pending=None,page=1)
+        # Mouse mode polls the shop list until it rests, which on this fake
+        # (it draws only the offered rows, so often fewer than three Buy
+        # buttons) is the full poll cap: about 25 captures of the same screen
+        # per settle. Redraw only when the screen changes; redrawing it per
+        # capture read the icons from disk thousands of times and took a slow
+        # CI machine past its per-job limit. One frame is kept, so memory
+        # stays flat across long matrices.
+        last=[None,None]
         def image():
+            key=(state['screen'],state['page'],frozenset(state['bought']),
+                 bool(state.get('name_text')),bool(state.get('keep_purchased_controls')))
+            if last[0]!=key:
+                last[:]=key,draw()
+            return last[1]
+        def draw():
             screen=state['screen']
             names=offered[state['page']-1] if offered is not None else None
             rgb=wallpaper if screen=='hidden' else home_image(wallpaper,home_control) if screen=='home' else shop_image(items,names) if screen=='shop' else dialog_image(screen)

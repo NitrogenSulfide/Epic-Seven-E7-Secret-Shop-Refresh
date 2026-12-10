@@ -203,7 +203,8 @@ def main(argv=None):
             timings[name] = round(seconds, 1)
             summary = ' '.join(SUMMARY.findall(output)) or f'exit {code}'
             label = 'FAIL' if code else 'SKIP' if output.startswith('SKIPPED') else 'PASS'
-            print(f'{label}  {name[:70]:<70} {seconds:6.1f}s  {summary}', flush=True)
+            # The whole name: split jobs differ only at the end, and it is what reruns one.
+            print(f'{label}  {name:<70} {seconds:6.1f}s  {summary}', flush=True)
             if label == 'SKIP':
                 skipped.append(name)
             if code != 0:
