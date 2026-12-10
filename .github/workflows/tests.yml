@@ -25,8 +25,6 @@ jobs:
     env:
       CI: 'true'
       PYTHONUTF8: '1'
-      # test_e7_import_dialog hangs until the dialog-grab fix (PR #13) lands; drop this skip then.
-      SKIP_ARGS: --skip test_e7_import_dialog
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
         with:
@@ -63,4 +61,4 @@ jobs:
       - name: Pre-merge checks and full test suite
         shell: bash
         run: |
-          "$PYTHON" tools/premerge.py origin/main --full -j 4 $SKIP_ARGS
+          "$PYTHON" tools/premerge.py origin/main --full -j 4
