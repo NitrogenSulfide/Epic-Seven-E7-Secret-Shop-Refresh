@@ -41,7 +41,11 @@ class InputTraceTests(unittest.TestCase):
                 state['screen'] = 'shop'
                 app.input_trace, output = self.trace(enabled)
                 random.seed(701)
-                with patch('e7_shop_flow.time.sleep'), contextlib.redirect_stdout(io.StringIO()):
+                # The fixture's shop OCR, as in test_e7_shared_flow: no real
+                # Tesseract or Windows OCR runs on the synthetic frames.
+                with patch('e7_shop_flow.time.sleep'), \
+                     patch('e7_shop_flow.read_ui_text', side_effect=lambda *a, app=app, **kw: app._fake_shop_ocr()), \
+                     contextlib.redirect_stdout(io.StringIO()):
                     app.refreshShop()
                 runs.append((state['events'], [v.count for v in app.storage.inventory.values()], random.getstate()))
                 if enabled:

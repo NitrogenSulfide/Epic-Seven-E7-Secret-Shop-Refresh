@@ -1981,8 +1981,11 @@ class NativeEngineTests(unittest.TestCase):
                 self.assertEqual(image.size,(400,80))
             return Mock(returncode=0,stdout=json.dumps(dict(text='0/1',words=[dict(text='0/1',box=[20,10,100,60])])))
         # Windows OCR path, pinned so it is also covered when tests run elsewhere.
+        # The persistent OCR server is off, so even on Windows the faked
+        # one-shot read answers instead of the real PowerShell/WinRT reader.
         with patch('e7_mouse_confirmation.subprocess.run',side_effect=child),\
              patch('e7_mouse_confirmation.ocr_backend',return_value='windows'),\
+             patch('e7_mouse_confirmation._ocr_server',False),\
              patch.dict('os.environ',{'WINDIR':'C:\\Windows'}),\
              patch('e7_mouse_confirmation.subprocess.CREATE_NO_WINDOW',0x08000000,create=True):
             result=read_ui_text(rgb,(1500,200,1700,240),scale=2,contrast=True)
