@@ -26,7 +26,16 @@ def current_locale():
 
 def _locale_directory():
     app = Path(sys.executable) if getattr(sys, 'frozen', False) else Path(__file__)
-    return app.resolve().parent / 'locales'
+    beside = app.resolve().parent / 'locales'
+    if (beside / 'en.json').is_file():
+        return beside
+    if getattr(sys, 'frozen', False):
+        bundle = getattr(sys, '_MEIPASS', None)
+        if bundle:
+            bundled = Path(bundle) / 'locales'
+            if (bundled / 'en.json').is_file():
+                return bundled
+    return beside
 
 
 def _unique_strings(pairs):

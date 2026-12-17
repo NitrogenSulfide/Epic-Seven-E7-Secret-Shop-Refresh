@@ -145,6 +145,22 @@ class TestRecognitionGuiTests(unittest.TestCase):
         self._finish_with(_dry_run_complete_message(), dry_run=False)
         self.assertEqual(self.app.status.get(), 'Needs attention')
 
+    def test_dry_run_does_not_shrink_to_compact_tracker(self):
+        self._mode('Background')
+        self.app.compact_tracker.set(True)
+        self.app.run_settings = self.app._settings()
+        self.app._native_mouse_run = False
+        self.app._dry_run_session = True
+        self.app._session_started = False
+        with patch.object(self.app.tracker, 'enter') as enter, patch.object(self.app, '_play_session_sound'):
+            self.app._engine_started()
+        enter.assert_not_called()
+        self.app._dry_run_session = False
+        self.app._session_started = False
+        with patch.object(self.app.tracker, 'enter') as enter, patch.object(self.app, '_play_session_sound'):
+            self.app._engine_started()
+        enter.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

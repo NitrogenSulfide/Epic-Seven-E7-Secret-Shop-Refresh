@@ -425,6 +425,8 @@
   "startup.engine_missing_title": "Missing engine",
   "startup.engine_unavailable_title": "Engine folder unavailable",
   "startup.engine_user_data_required": "This engine is older than the GUI and would save history in {runtime}, not in {data}. Use the complete player folder from the same release.",
+  "startup.incomplete_folder": "Some files beside the app are missing ({files}) in:\n{directory}\n\nIf you opened this from a ZIP file, extract the entire ZIP to a folder first. Keep E7 Secret Shop Refresh.exe inside its extracted folder (create a shortcut if you want it on your Desktop).",
+  "startup.incomplete_folder_title": "App folder incomplete",
   "theme.dark": "Dark",
   "theme.hint_dark": "Theme: Dark. Click for System.",
   "theme.hint_light": "Theme: Light. Click for Dark.",

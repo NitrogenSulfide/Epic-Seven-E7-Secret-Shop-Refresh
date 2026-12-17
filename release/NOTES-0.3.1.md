@@ -14,7 +14,9 @@
 
 **Plain background & diagnostics cleanup.** **Settings › Advanced › Plain background** offers a solid-panel option with the see-through artwork turned off (off by default). At startup, **Diagnostics › Delete diagnostics older than 30 days** trims old session logs and failure pictures while always keeping the newest 20 of each (History is never touched).
 
-**Fixes.** Unhid **Import settings from an older version…** in Advanced (it was covered by the budget estimate box), clarified the import dialog so it explains the 0.2.8+ shared settings folder inline without stacked popups, and matched Linux X11 Tk scaling to Xft font DPI on 2× desktops.
+**Linux STOVE Background mode.** Background mode on Linux (X11) now detects Epic Seven running via STOVE under Wine, Lutris, Bottles, or non-Steam Proton (verified with GE-Proton on X11). Flatpak sandboxes and multiple simultaneous game clients are rejected with clear guidance.
+
+**Fixes & reliability.** Unhid **Import settings from an older version…** in Advanced (it was covered by the budget estimate box), clarified the import dialog so it explains the 0.2.8+ shared settings folder inline without stacked popups, added clear "extract the entire ZIP first" startup guidance (with bundled locale fallbacks) when companion files are missing beside the EXE, pinned the settings folder across UAC administrator restarts, hardened INI reads/saves against BOMs and transient locks, reduced false stops during slow shop-return confirmations, sped up Linux Tesseract OCR, matched Linux X11 Tk scaling to Xft font DPI on 2× desktops, and improved Linux per-monitor window restore and short-window History/Diagnostics layout.
 
 **Upgrading.** From 0.2.9 or newer, use **Update · v…** in the window header (or **Check now** in About & Credits); settings and history carry over, the old folder stays. From 0.2.8 or older, extract `E7ShopRefresh-0.3.1.zip` into a fresh folder once.
 

@@ -93,7 +93,9 @@ $launcher = Join-Path $staging 'E7 Secret Shop Refresh.exe'
 Push-Location $staging
 try {
     & $python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name 'E7 Secret Shop Refresh' `
-        --icon (Join-Path $staging 'e7_gui_assets/shopkeeper-v2.ico') --distpath $staging --workpath (Join-Path $output 'work') `
+        --icon (Join-Path $staging 'e7_gui_assets/shopkeeper-v2.ico') `
+        --add-data "$(Join-Path $staging 'locales');locales" `
+        --distpath $staging --workpath (Join-Path $output 'work') `
         --specpath $output .\e7_shop_refresh_gui.py *> (Join-Path $output 'compiler.log')
     if ($LASTEXITCODE -ne 0) { throw 'GUI compilation failed; inspect compiler.log.' }
 }
@@ -121,7 +123,7 @@ $manifest = [ordered]@{
     build_host = 'Windows'
     build_python = $python
     dependencies = @(& $python -m pip freeze)
-    options = '--onefile --windowed; external tracked artwork beside EXE; Python/Tk/Pillow embedded'
+    options = '--onefile --windowed; external tracked artwork and locales beside EXE; Python/Tk/Pillow/locales embedded'
     archive = [ordered]@{
         name = [IO.Path]::GetFileName($archivePath)
         bytes = (Get-Item -LiteralPath $archivePath).Length

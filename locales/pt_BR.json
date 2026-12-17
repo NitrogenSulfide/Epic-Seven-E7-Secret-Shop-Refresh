@@ -425,6 +425,8 @@
   "startup.engine_missing_title": "Engine ausente",
   "startup.engine_unavailable_title": "Pasta da engine indisponível",
   "startup.engine_user_data_required": "A engine é mais antiga que a interface e salvaria o histórico em {runtime}, em vez de {data}. Use o pacote completo da mesma versão.",
+  "startup.incomplete_folder": "Alguns arquivos ao lado do aplicativo estão ausentes ({files}) em:\n{directory}\n\nSe você abriu o aplicativo diretamente de um arquivo ZIP, extraia todo o ZIP para uma pasta primeiro. Mantenha o E7 Secret Shop Refresh.exe dentro da pasta extraída (crie um atalho se quiser colocá-lo na Área de Trabalho).",
+  "startup.incomplete_folder_title": "Pasta do aplicativo incompleta",
   "theme.dark": "Escuro",
   "theme.hint_dark": "Tema: Escuro. Clique para Sistema.",
   "theme.hint_light": "Tema: Claro. Clique para Escuro.",

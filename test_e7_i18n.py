@@ -41,6 +41,39 @@ class EnglishCatalogTests(unittest.TestCase):
                 self.assertEqual(e7_i18n._locale_directory(), locales)
                 self.assertEqual(t('budget.gold_limit'), 'Gold budget')
 
+    def test_catalog_falls_back_to_meipass_bundle_when_beside_missing(self):
+        bundled_catalog = Path(__file__).resolve().parent / 'locales' / 'en.json'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            exe_dir = root / 'alone'
+            exe_dir.mkdir()
+            meipass = root / 'meipass'
+            (meipass / 'locales').mkdir(parents=True)
+            (meipass / 'locales' / 'en.json').write_bytes(bundled_catalog.read_bytes())
+            e7_i18n._load_catalog.cache_clear()
+            self.addCleanup(e7_i18n._load_catalog.cache_clear)
+            with patch.object(e7_i18n.sys, 'frozen', True, create=True), \
+                    patch.object(e7_i18n.sys, 'executable', str(exe_dir / 'E7 Secret Shop Refresh.exe')), \
+                    patch.object(e7_i18n.sys, '_MEIPASS', str(meipass), create=True):
+                self.assertEqual(e7_i18n._locale_directory(), meipass / 'locales')
+                self.assertEqual(t('startup.incomplete_folder_title'), 'App folder incomplete')
+                # External locales beside the executable take priority over the bundle.
+                (exe_dir / 'locales').mkdir()
+                (exe_dir / 'locales' / 'en.json').write_text(
+                    json.dumps({'startup.incomplete_folder_title': 'External override'}),
+                    encoding='utf-8',
+                )
+                e7_i18n._load_catalog.cache_clear()
+                self.assertEqual(e7_i18n._locale_directory(), exe_dir / 'locales')
+                self.assertEqual(t('startup.incomplete_folder_title'), 'External override')
+
+    def test_startup_fallbacks_match_english_catalog(self):
+        english = json.loads((Path(__file__).resolve().parent / 'locales' / 'en.json').read_text(encoding='utf-8'))
+        for key, text in gui._STARTUP_FALLBACKS.items():
+            with self.subTest(key=key):
+                self.assertIn(key, english)
+                self.assertEqual(text, english[key])
+
 
 class BrazilianPortugueseTests(unittest.TestCase):
     def tearDown(self):

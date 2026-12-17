@@ -108,7 +108,7 @@ def _wine_beside(executable):
     return None
 
 
-def _find_game_session(proc):
+def _find_game_session(proc, *, exclude_steam_prefix=None):
     wineservers = []
     candidates = []
     for entry in proc.iterdir():
@@ -137,19 +137,34 @@ def _find_game_session(proc):
         except OSError:
             continue
         # Prefer STOVE (EpicSeven.exe) over a non-compatdata Steam fallback.
-        # Prefer STOVE (EpicSeven.exe) over a non-compatdata Steam fallback.
         sandboxed = 'FLATPAK_ID' in env or (entry/'root'/'.flatpak-info').exists()
         candidates.append((0 if client == 'STOVE' else 1, int(entry.name), client, exe, env, sandboxed))
     if not candidates:
         return None
     candidates.sort(key=lambda item: (item[0], item[1]))
+    found = {}
     problem = None
     for _, _, client, game_exe, env, sandboxed in candidates:
+        prefix = _env_prefix(env)
+        if (exclude_steam_prefix is not None and client == 'Steam'
+                and prefix is not None and _resolve_prefix(prefix) == exclude_steam_prefix):
+            continue
+        if exclude_steam_prefix is not None and sandboxed:
+            raise ValueError(f'More than one Epic Seven client is running (Steam and {client}). '
+                             'Close the other copy, then try again.')
         try:
-            return _game_session(client, game_exe, env, sandboxed, wineservers)
+            session = _game_session(client, game_exe, env, sandboxed, wineservers)
         except ValueError as error:
             problem = problem or error
-    raise problem
+            continue
+        found.setdefault((session.client, _resolve_prefix(session.prefix)), session)
+    if len(found) > 1:
+        raise ValueError('More than one Epic Seven client is running. Close the other copy, then try again.')
+    if found:
+        return next(iter(found.values()))
+    if problem is not None:
+        raise problem
+    return None
 
 
 def _game_session(client, game_exe, env, sandboxed, wineservers):
@@ -194,7 +209,17 @@ def find_proton_session(app_id=STEAM_APP_ID, *, proc=Path('/proc')):
         wine = exe.with_name('wine')
         if not wine.exists():
             raise ValueError(f'The game is running, but its Proton build has no wine program at {wine}.')
-        return ProtonSession(wine, Path(prefix.rstrip('/')), _keep_wine_env(env), client='Steam')
+        steam_session = ProtonSession(wine, Path(prefix.rstrip('/')), _keep_wine_env(env), client='Steam')
+        try:
+            other = _find_game_session(proc, exclude_steam_prefix=_resolve_prefix(steam_session.prefix))
+        except ValueError as error:
+            if 'More than one Epic Seven client' in str(error):
+                raise
+            other = None
+        if other is not None:
+            raise ValueError(f'More than one Epic Seven client is running (Steam and {other.client}). '
+                             'Close the other copy, then try again.')
+        return steam_session
     session = _find_game_session(proc)
     if session is not None:
         return session

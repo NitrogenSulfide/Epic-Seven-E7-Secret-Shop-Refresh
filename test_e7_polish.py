@@ -498,6 +498,28 @@ class CompactBarPositionTests(unittest.TestCase):
         bar._move_to('+420+48')
         self.assertEqual([c.args for c in bar.root.geometry.call_args_list], [('+420+48',), (), ('+420+48',)])
 
+    def test_restore_refits_main_window_if_saved_monitor_disappeared(self):
+        bar = self._bar(geometry='600x60+100+200', placed='+100+200')
+        bar.active = True
+        bar.frame = Mock()
+        bar.full_widgets = ()
+        bar.root._default_window_geometry = '1200x800+360+24'
+        bar.root._screen_work_area.return_value = (0, 0, 1024, 600)
+        bar.root._window_sizes = lambda area: (
+            area[2] - area[0] - 48, area[3] - area[1] - 80,
+            min(1100, area[2] - area[0] - 48), min(700, area[3] - area[1] - 80),
+        )
+        bar.root._window_min_size = (1100, 700)
+        bar._saved = {'geometry': '1200x800+2600+100', 'position': '+2600+100', 'minsize': (1100, 700), 'zoomed': False}
+        with patch.object(ws, 'is_geometry_visible', return_value=False), \
+             patch.object(ws, 'monitor_work_area_for_rect', return_value=None), \
+             patch.object(ws, 'fit_geometry', side_effect=lambda g, **kw: ws.fit_geometry.__wrapped__(g, **kw) if hasattr(ws.fit_geometry, '__wrapped__') else '1024x600+0+0'):
+            bar.restore()
+        bar.root.geometry.assert_any_call('1024x600+0+0')
+        bar.root.geometry.assert_any_call('+0+0')
+        bar.root.minsize.assert_called_once_with(976, 520)
+        self.assertEqual(bar.root._window_min_size, (976, 520))
+
     def test_compact_position_loads_validated_and_saves(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             root = Path(temporary)

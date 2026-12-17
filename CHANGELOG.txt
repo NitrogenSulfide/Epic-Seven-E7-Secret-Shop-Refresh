@@ -25,8 +25,17 @@
   behind the budget estimate box. The import dialog also explains upfront
   that versions 0.2.8 and later already share settings automatically, and
   shows status messages inline instead of stacking popups.
-• Linux (X11): matched Tk scaling to Xft font DPI so icons and controls
-  scale together with text on 2x desktops.
+• Linux (X11): Background mode now also supports Epic Seven on STOVE under
+  Wine, Lutris, Bottles, or non-Steam Proton (refuses Flatpak sandboxes and
+  multiple running clients cleanly), matched Tk scaling to Xft font DPI on 2x
+  desktops, improved per-monitor window restore, and sped up Tesseract OCR.
+• Reliability & startup: clearer "extract the entire ZIP first" startup error
+  with bundled locale fallback when companion files are missing beside the EXE;
+  pinned the data folder across UAC administrator restarts; BOM-aware and
+  lock-safe INI reads/saves; cleaner shop-return confirmation recheck; kept
+  pause countdown accurate across pause-reason changes; refit restored window
+  geometry if monitors changed while compact; and improved short-window
+  History/Diagnostics visibility.
 
 0.3.0 (beta) · Smoother window, small comforts
 

@@ -4,7 +4,7 @@ Surveyed 2026-11-29 at v0.2.11 (`afe66d3`). Backlog only: nothing here is schedu
 
 ## Status (keep this up to date)
 
-Last updated 2026-12-05, prepared for **v0.3.1** (`main`, pending Orlando RC build). When an item ships, move it here
+Last updated 2026-12-17, prepared for **v0.3.1** (`main`, pending fresh RC build). When an item ships, move it here
 with the version; leave its row below for the original reasoning.
 
 | Item | State | Where |
@@ -25,7 +25,7 @@ with the version; leave its row below for the original reasoning.
 | F8 History polish | Done, 0.3.1 (pending RC) | Local-time Started column, sortable headings (▲/▼), 500 rows shown (was 25), Delete selected rows (archived first, CSV kept in UTC) |
 | F12 pause timeout | Done, 0.3.1 (pending RC) | Advanced > Pause timeout, 5–99 s (default 10; only 2 digits can be typed); passed as `--pause-limit` only to engines that report `pause limit v1` |
 | F9 Test recognition | Done, 0.3.1 (pending RC) | Diagnostics > Test recognition: a Background `--dry-run` session (navigates and recognizes, never Buys or Refreshes, not recorded in History); "Dry run complete" shows as Finished. Disabled in Mouse/ADB with a tooltip |
-| Linux STOVE Background | Done, after 0.3.1; dry run passed 2026-12-07 (GE-Proton10-34 outside Steam, X11, 3840x2016) | `e7_background.py` finds EpicSeven.exe under Wine/Lutris/Bottles/non-Steam Proton (Steam path first, unchanged); X window by `epicseven.exe` or `steam_app_*` class; Flatpak sandboxes refused with a clear message. Requested by a Reddit user (X11) |
+| Linux STOVE Background | Done, 0.3.1 (pending RC); dry run passed 2026-12-07 (GE-Proton10-34 outside Steam, X11, 3840x2016) | `e7_background.py` finds EpicSeven.exe under Wine/Lutris/Bottles/non-Steam Proton (Steam path first, refuses dual clients); X window by `epicseven.exe`, `steam_app_*`, or `steam_proton` class; Flatpak sandboxes refused with a clear message. Requested by a Reddit user (X11) |
 | F3 keep PC awake | On hold (user, 2026-11-29) | |
 | L6, L7, F10–F42 (except those above) | Open | See the user's picks below |
 

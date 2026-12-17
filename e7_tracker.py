@@ -215,6 +215,50 @@ class CompactTracker:
             except Exception:  # persisting is a comfort; it must never block restoring the window
                 pass
 
+    def _restore_geometry(self, geometry, minsize):
+        """Refit saved geometry and minimum size if monitors changed while compact."""
+        root = self.root
+        parsed = window_state.parse_geometry(geometry)
+        if parsed is None:
+            return geometry, minsize
+        try:
+            rect = (parsed[2], parsed[3], parsed[2] + parsed[0], parsed[3] + parsed[1])
+            work = root._screen_work_area(rect) if hasattr(root, '_screen_work_area') else None
+            fallback = (work[0], work[1], work[0] + work[2], work[1] + work[3]) if work else None
+            if window_state.is_geometry_visible(geometry, fallback_work_area=fallback):
+                restored = window_state.fit_geometry(geometry, fallback_work_area=fallback)
+            else:
+                default = getattr(root, '_default_window_geometry', None)
+                if isinstance(default, str) and window_state.parse_geometry(default) is not None:
+                    restored = window_state.fit_geometry(default, fallback_work_area=fallback)
+                elif fallback is not None:
+                    restored = window_state.fit_geometry(geometry, fallback_work_area=fallback, os_name='posix')
+                else:
+                    restored = geometry
+            restored_parsed = window_state.parse_geometry(restored)
+            target_area = None
+            if restored_parsed is not None:
+                target_rect = (restored_parsed[2], restored_parsed[3],
+                               restored_parsed[2] + restored_parsed[0], restored_parsed[3] + restored_parsed[1])
+                target_area = window_state.monitor_work_area_for_rect(target_rect)
+            if target_area is None:
+                target_area = fallback
+            if target_area is not None and minsize is not None:
+                min_w, min_h = int(minsize[0]), int(minsize[1])
+                area_w = max(1, target_area[2] - target_area[0])
+                area_h = max(1, target_area[3] - target_area[1])
+                sizes_fn = getattr(root, '_window_sizes', None)
+                area_min = sizes_fn(target_area)[2:] if callable(sizes_fn) else None
+                if (isinstance(area_min, tuple) and len(area_min) == 2
+                        and all(isinstance(v, int) and v > 0 for v in area_min)):
+                    min_w, min_h = min(min_w, area_min[0]), min(min_h, area_min[1])
+                else:
+                    min_w, min_h = min(min_w, area_w), min(min_h, area_h)
+                minsize = (min_w, min_h)
+            return restored, minsize
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            return geometry, minsize
+
     def restore(self):
         root = self.root
         if not self.active:
@@ -228,9 +272,12 @@ class CompactTracker:
         for widget in self.full_widgets:
             widget.grid()
         root.resizable(True, True)
-        root.minsize(*saved['minsize'])
-        root.geometry(saved['geometry'])
-        parsed = window_state.parse_geometry(saved['geometry'])
+        geometry, minsize = self._restore_geometry(saved['geometry'], saved['minsize'])
+        root.minsize(*minsize)
+        if hasattr(root, '_window_min_size'):
+            root._window_min_size = minsize
+        root.geometry(geometry)
+        parsed = window_state.parse_geometry(geometry)
         if parsed is not None:
             try:
                 self._move_to(f'+{parsed[2]}+{parsed[3]}')

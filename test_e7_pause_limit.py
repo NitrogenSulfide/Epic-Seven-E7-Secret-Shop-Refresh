@@ -473,6 +473,22 @@ class PauseLimitGuiTests(unittest.TestCase):
         self.assertEqual(self.app.pointer_alert.get(), 'Mouse over the game · paused · stops in 5 s')
         self.app._handle_line('E7GUI_MOUSE_RESUMED')
 
+    def test_pause_reason_change_preserves_original_deadline(self):
+        hover = 'Move your mouse off the game window; background input pauses while the pointer is over it.'
+        minimized = 'The game window is minimized or hidden.'
+        self._launch_background('E7 engine: background session v1; pause limit v1', pause_limit='10')
+        self.app._background_run = True
+        now = time.monotonic()
+        # Minimized 7 s ago, then pointer hovers over the restored window -> only ~3 s left, not a fresh 10 s.
+        self.app._handle_line('E7GUI_MOUSE_PAUSED ' + json.dumps({'reason': minimized}), observed_at=now - 7.0)
+        self.app._handle_line('E7GUI_MOUSE_PAUSED ' + json.dumps({'reason': hover}), observed_at=now)
+        self.assertEqual(self.app.pointer_alert.get(), 'Mouse over the game · paused · stops in 3 s')
+        # After resuming, a subsequent pause gets a fresh full countdown.
+        self.app._handle_line('E7GUI_MOUSE_RESUMED')
+        self.app._handle_line('E7GUI_MOUSE_PAUSED ' + json.dumps({'reason': hover}), observed_at=time.monotonic())
+        self.assertEqual(self.app.pointer_alert.get(), 'Mouse over the game · paused · stops in 10 s')
+        self.app._handle_line('E7GUI_MOUSE_RESUMED')
+
     def test_new_locale_keys_exist_in_en_and_pt_br(self):
         keys = ('settings.pause_limit', 'settings.pause_limit_hint', 'settings.pause_limit_engine_fixed')
         for key in keys:

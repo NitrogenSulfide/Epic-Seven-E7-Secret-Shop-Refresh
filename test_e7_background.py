@@ -402,6 +402,98 @@ class ProtonSessionTest(unittest.TestCase):
             env = bg.ProtonSession(Path('/usr/bin/wine'), Path('/home/player/.wine'), client='STOVE').environment()
             self.assertEqual(env['LD_LIBRARY_PATH'], '/custom/lib')
 
+    def test_multiple_running_clients_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            steam_bin = root/'proton'/'files'/'bin'; steam_bin.mkdir(parents=True)
+            (steam_bin/'wineserver').touch(); (steam_bin/'wine').touch(); (steam_bin/'wine64-preloader').touch()
+            stove_bin = root/'wine'/'bin'; stove_bin.mkdir(parents=True)
+            (stove_bin/'wineserver').touch(); (stove_bin/'wine').touch(); (stove_bin/'wine64-preloader').touch()
+            steam_pfx = root/'compatdata'/'5019180'/'pfx'; steam_pfx.mkdir(parents=True)
+            stove_pfx = root/'stove-pfx'; stove_pfx.mkdir()
+            stove_pfx2 = root/'stove-pfx2'; stove_pfx2.mkdir()
+
+            # Steam wineserver + EpicSeven_Steam.exe in the same prefix stays valid.
+            proc_same = root/'proc-same'; proc_same.mkdir()
+            self.make_proc(proc_same, 10, steam_bin/'wineserver', {'WINEPREFIX': str(steam_pfx)})
+            self.make_proc(proc_same, 11, steam_bin/'wine64-preloader', {'WINEPREFIX': str(steam_pfx)},
+                           cmdline=r'C:\Steam\EpicSeven_Steam.exe')
+            self.assertEqual(bg.find_proton_session(proc=proc_same).client, 'Steam')
+
+            # Steam + STOVE running together is refused instead of silently picking Steam.
+            self.make_proc(proc_same, 20, stove_bin/'wineserver', {'WINEPREFIX': str(stove_pfx)})
+            self.make_proc(proc_same, 21, stove_bin/'wine64-preloader', {'WINEPREFIX': str(stove_pfx)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            with self.assertRaisesRegex(ValueError, 'More than one Epic Seven client'):
+                bg.find_proton_session(proc=proc_same)
+
+            # Two distinct STOVE prefixes running together is also refused.
+            proc_two = root/'proc-two'; proc_two.mkdir()
+            self.make_proc(proc_two, 20, stove_bin/'wineserver', {'WINEPREFIX': str(stove_pfx)})
+            self.make_proc(proc_two, 21, stove_bin/'wine64-preloader', {'WINEPREFIX': str(stove_pfx)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            self.make_proc(proc_two, 30, stove_bin/'wineserver', {'WINEPREFIX': str(stove_pfx2)})
+            self.make_proc(proc_two, 31, stove_bin/'wine64-preloader', {'WINEPREFIX': str(stove_pfx2)},
+                           cmdline=r'C:\Games\EpicSeven\EpicSeven.exe')
+            with self.assertRaisesRegex(ValueError, 'More than one Epic Seven client'):
+                bg.find_proton_session(proc=proc_two)
+
+
+class CrossPlatformSessionConflictTest(unittest.TestCase):
+    def test_dual_client_conflict_logic_runs_on_all_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            steam_bin = root/'proton'/'files'/'bin'; steam_bin.mkdir(parents=True)
+            (steam_bin/'wineserver').touch(); (steam_bin/'wine').touch(); (steam_bin/'wine64-preloader').touch()
+            stove_bin = root/'wine'/'bin'; stove_bin.mkdir(parents=True)
+            (stove_bin/'wineserver').touch(); (stove_bin/'wine').touch(); (stove_bin/'wine64-preloader').touch()
+            steam_pfx = root/'compatdata'/'5019180'/'pfx'; steam_pfx.mkdir(parents=True)
+            stove_pfx = root/'stove-pfx'; stove_pfx.mkdir()
+            steam_pfx_posix = steam_pfx.as_posix()
+            stove_pfx_posix = stove_pfx.as_posix()
+
+            def build_proc(name):
+                proc = root/name; proc.mkdir()
+                links = {}
+                def add(pid, exe, env, cmdline=None):
+                    entry = proc/str(pid); entry.mkdir()
+                    links[str(entry/'exe')] = str(exe)
+                    (entry/'environ').write_bytes(b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()))
+                    if cmdline is not None:
+                        (entry/'cmdline').write_bytes(cmdline.encode() + b'\0')
+                return proc, links, add
+
+            # Steam fast path (compatdata/5019180 wineserver alone, plus EpicSeven_Steam.exe in same prefix).
+            proc, links, add = build_proc('proc-fast')
+            add(10, steam_bin/'wineserver', {'WINEPREFIX': steam_pfx_posix})
+            with mock.patch.object(bg.os, 'readlink', side_effect=lambda p: links[str(p)]):
+                self.assertEqual(bg.find_proton_session(proc=proc).client, 'Steam')
+                add(11, steam_bin/'wine64-preloader', {'WINEPREFIX': steam_pfx_posix}, r'C:\Steam\EpicSeven_Steam.exe')
+                self.assertEqual(bg.find_proton_session(proc=proc).client, 'Steam')
+                # Separate-prefix STOVE alongside Steam is refused.
+                add(20, stove_bin/'wineserver', {'WINEPREFIX': stove_pfx_posix})
+                add(21, stove_bin/'wine64-preloader', {'WINEPREFIX': stove_pfx_posix}, r'C:\STOVE\EpicSeven.exe')
+                with self.assertRaisesRegex(ValueError, 'More than one Epic Seven client'):
+                    bg.find_proton_session(proc=proc)
+
+            # Same-prefix STOVE alongside Steam is also refused.
+            proc_same, links_same, add_same = build_proc('proc-same-pfx')
+            add_same(10, steam_bin/'wineserver', {'WINEPREFIX': steam_pfx_posix})
+            add_same(12, steam_bin/'wine64-preloader', {'WINEPREFIX': steam_pfx_posix}, r'C:\STOVE\EpicSeven.exe')
+            with mock.patch.object(bg.os, 'readlink', side_effect=lambda p: links_same[str(p)]):
+                with self.assertRaisesRegex(ValueError, 'More than one Epic Seven client'):
+                    bg.find_proton_session(proc=proc_same)
+
+            # Flatpak STOVE alongside Steam is also refused.
+            proc_fp, links_fp, add_fp = build_proc('proc-flatpak')
+            add_fp(10, steam_bin/'wineserver', {'WINEPREFIX': steam_pfx_posix})
+            add_fp(22, stove_bin/'wine64-preloader',
+                   {'WINEPREFIX': stove_pfx_posix, 'FLATPAK_ID': 'com.usebottles.bottles'},
+                   r'C:\STOVE\EpicSeven.exe')
+            with mock.patch.object(bg.os, 'readlink', side_effect=lambda p: links_fp[str(p)]):
+                with self.assertRaisesRegex(ValueError, 'More than one Epic Seven client'):
+                    bg.find_proton_session(proc=proc_fp)
+
 
 class XGameWindowFindTest(unittest.TestCase):
     def tree(self, *names):

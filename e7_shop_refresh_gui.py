@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tkinter import font as tkfont, messagebox, ttk, filedialog
 from e7_process import launch_engine
+import e7_i18n
 from e7_i18n import LANGUAGES, current_locale, set_locale, supported_locale, t
 from e7_engine_text import engine_text, navigation_text
 from e7_timing import MIN_TAP_DELAY
@@ -246,6 +247,63 @@ def captured_stop_key(keysym, character, state=0):
     return key if len(key) == 1 and key in STOP_KEY_CHARACTERS else None
 
 
+# Built-in English fallbacks for startup messages shown before or without locale files on disk.
+_STARTUP_FALLBACKS = {
+    'startup.cli_description': 'E7 Secret Shop Refresh GUI',
+    'startup.cli_engine_dir': 'installed ADB engine folder',
+    'startup.cli_verification_report': 'save the offline verification result as JSON',
+    'startup.cli_verify': 'offline package/image-support check; no GUI or ADB',
+    'startup.cli_wait_for_instance': 'wait briefly for a closing copy of the app to exit',
+    'startup.engine_files_missing': (
+        'Engine folder: {directory}\nMissing: {files}\n'
+        'Select the installed engine folder with --engine-dir, E7_ENGINE_DIR, or engine-location.ini.'
+    ),
+    'startup.engine_folder_empty': (
+        'The selected engine folder is empty. Set directory to the installed engine folder.'
+    ),
+    'startup.engine_folder_read_error': 'Cannot read engine folder from {file}: {error}',
+    'startup.engine_unavailable_title': 'Engine folder unavailable',
+    'startup.incomplete_folder': (
+        'Some files beside the app are missing ({files}) in:\n{directory}\n\n'
+        'If you opened this from a ZIP file, extract the entire ZIP to a folder first. '
+        'Keep E7 Secret Shop Refresh.exe inside its extracted folder '
+        '(create a shortcut if you want it on your Desktop).'
+    ),
+    'startup.incomplete_folder_title': 'App folder incomplete',
+}
+
+
+def _startup_text(key, **values):
+    """Look up a startup message, falling back to built-in English if locale catalogs are unavailable."""
+    text = t(key, **values)
+    if text != key:
+        return text
+    template = _STARTUP_FALLBACKS.get(key)
+    if template is None:
+        return key
+    try:
+        return template.format(**values)
+    except (AttributeError, IndexError, KeyError, ValueError):
+        return key
+
+
+class _IncompleteAppFolderError(ValueError):
+    title_key = 'startup.incomplete_folder_title'
+
+
+def missing_app_files(project_dir=None, asset_dir=None):
+    """Companion files required beside the app (missing if run directly from a ZIP or moved alone)."""
+    folder = PROJECT_DIR if project_dir is None else Path(project_dir)
+    assets = (ASSET_DIR if project_dir is None else folder / 'e7_gui_assets') if asset_dir is None else Path(asset_dir)
+    missing = []
+    if not assets.is_dir():
+        missing.append('e7_gui_assets')
+    locale_dir = folder / 'locales' if project_dir is not None else e7_i18n._locale_directory()
+    if not (locale_dir / 'en.json').is_file():
+        missing.append('locales/en.json')
+    return missing
+
+
 def resolve_engine_directory(override=None, *, environ=None, location_file=None):
     """Choose CLI, environment, saved location, then the existing default."""
     environment = os.environ if environ is None else environ
@@ -260,12 +318,12 @@ def resolve_engine_directory(override=None, *, environ=None, location_file=None)
                     config.read_file(stream)
                 selected = config.get("engine", "directory")
             except (OSError, configparser.Error) as error:
-                raise ValueError(t('startup.engine_folder_read_error', file=location_file, error=error)) from error
+                raise ValueError(_startup_text('startup.engine_folder_read_error', file=location_file, error=error)) from error
     if selected is None:
         return DEFAULT_ENGINE_DIR
     selected = selected.strip()
     if not selected:
-        raise ValueError(t('startup.engine_folder_empty'))
+        raise ValueError(_startup_text('startup.engine_folder_empty'))
     # %VAR% is the Windows form; accept it everywhere so one saved setting works on both.
     selected = re.sub(r"%([A-Za-z_][A-Za-z0-9_]*)%", lambda m: os.environ.get(m.group(1), m.group(0)), selected)
     directory = Path(os.path.expandvars(selected)).expanduser()
@@ -285,7 +343,7 @@ def configure_engine_directory(directory):
     missing = [str(path.relative_to(directory)) for path in required if not path.is_file()]
     if missing:
         raise ValueError(
-            t('startup.engine_files_missing', directory=directory, files=', '.join(missing))
+            _startup_text('startup.engine_files_missing', directory=directory, files=', '.join(missing))
         )
     APP_DIR = directory
     ENGINE_EXE, ADB_EXE = engine, adb
@@ -791,6 +849,7 @@ class RefreshGui(tk.Tk):
         self._pointer_reason = ''
         self._pointer_deadline = None
         self._pointer_job = None
+        self._pause_started_at = None
         self._session_pause_limit = POINTER_PAUSE_LIMIT
         self._background_run = False
         # One muted line under the compact bar: what is happening and what to do.
@@ -2965,7 +3024,8 @@ class RefreshGui(tk.Tk):
 
     def _update_compact_button(self):
         running = (self._session_started and self.run_settings is not None and not self.run_settings.debug
-                   and not self._native_mouse_run and self.status.get() in ('Running', 'Paused', 'Waiting for game'))
+                   and not self._dry_run_session and not self._native_mouse_run
+                   and self.status.get() in ('Running', 'Paused', 'Waiting for game'))
         if running and not self.compact_button.winfo_manager():
             self.compact_button.pack(side='left', padx=(0, self._dp(8)), before=self.coffee_button)
         elif not running and self.compact_button.winfo_manager():
@@ -3618,6 +3678,7 @@ class RefreshGui(tk.Tk):
         self._show_report_actions()
         self._background_run = background
         self._session_pause_limit = pause_limit if (mouse_target is not None and supports_pause_limit) else POINTER_PAUSE_LIMIT
+        self._pause_started_at = None
         self._clear_pointer_alert()
         self._set_compact_hint("")
         self._native_mouse_run = mouse_target is not None and not background
@@ -3768,7 +3829,7 @@ class RefreshGui(tk.Tk):
         # reads the real screen, so an always-on-top bar over the game would hide
         # what it reads (the shop title, W11 STOVE 2026-11-14); Background
         # captures the game window itself and is unaffected.
-        if self.compact_tracker.get() and not self.run_settings.debug and not self._native_mouse_run:
+        if self.compact_tracker.get() and not self.run_settings.debug and not self._dry_run_session and not self._native_mouse_run:
             self.tracker.enter(friendship=self.run_settings.buy_friendship)
 
     def _freeze_elapsed(self):
@@ -3812,6 +3873,8 @@ class RefreshGui(tk.Tk):
 
     def _clear_pointer_alert(self):
         self._pointer_deadline = None
+        if self.status.get() != 'Paused':
+            self._pause_started_at = None
         if self._pointer_job is not None:
             try:
                 self.after_cancel(self._pointer_job)
@@ -3887,13 +3950,18 @@ class RefreshGui(tk.Tk):
                 self._freeze_elapsed()
                 self._set_compact_hint('')
             else:
+                # One pause can change reason (e.g. minimized -> pointer hover) without
+                # extending the engine's deadline; keep the first pause timestamp.
+                now = time.monotonic() if observed_at is None else observed_at
+                if self.status.get() != 'Paused' or self._pause_started_at is None:
+                    self._pause_started_at = now
                 self._set_compact_hint(pause_hint(reason))
                 self.status.set('Paused')
                 self.session_estimate.pause(observed_at)
                 self._update_remaining_time(observed_at)
                 if reason.startswith(POINTER_PAUSE_REASONS):
                     self.progress_text.set(t('tracker.pointer_pause_detail'))
-                    self._start_pointer_alert(reason, observed_at)
+                    self._start_pointer_alert(reason, self._pause_started_at)
                 else:
                     self._clear_pointer_alert()
                     self.progress_text.set(t('tracker.pause_reason_hint') if self._background_run else
@@ -4768,11 +4836,11 @@ def _default_crash_folders():
 
 
 def main(argv=None, *, _keep_crash_hooks_on_error=False):
-    parser = argparse.ArgumentParser(description=t('startup.cli_description'))
-    parser.add_argument("--engine-dir", metavar="FOLDER", help=t('startup.cli_engine_dir'))
-    parser.add_argument('--verify', action='store_true', help=t('startup.cli_verify'))
-    parser.add_argument('--verification-report', metavar='FILE', help=t('startup.cli_verification_report'))
-    parser.add_argument('--wait-for-instance', action='store_true', help=t('startup.cli_wait_for_instance'))
+    parser = argparse.ArgumentParser(description=_startup_text('startup.cli_description'))
+    parser.add_argument("--engine-dir", metavar="FOLDER", help=_startup_text('startup.cli_engine_dir'))
+    parser.add_argument('--verify', action='store_true', help=_startup_text('startup.cli_verify'))
+    parser.add_argument('--verification-report', metavar='FILE', help=_startup_text('startup.cli_verification_report'))
+    parser.add_argument('--wait-for-instance', action='store_true', help=_startup_text('startup.cli_wait_for_instance'))
     # Set by the administrator restart; not a player option, so no translated help.
     parser.add_argument(DATA_DIR_OPTION, metavar='FOLDER', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -4780,6 +4848,11 @@ def main(argv=None, *, _keep_crash_hooks_on_error=False):
     location = None
     events = []
     try:
+        missing_app = missing_app_files()
+        if missing_app:
+            raise _IncompleteAppFolderError(
+                _startup_text('startup.incomplete_folder', directory=PROJECT_DIR, files=', '.join(missing_app))
+            )
         configure_engine_directory(resolve_engine_directory(args.engine_dir))
         if not args.verify:  # the offline check never creates or migrates user data
             # A pinned folder goes in as a Path, never back through environment expansion.
@@ -4815,7 +4888,8 @@ def main(argv=None, *, _keep_crash_hooks_on_error=False):
             root = tk.Tk()
             root.withdraw()
             try:
-                messagebox.showerror(t('startup.engine_unavailable_title'), str(error), parent=root)
+                title_key = getattr(error, 'title_key', 'startup.engine_unavailable_title')
+                messagebox.showerror(_startup_text(title_key), str(error), parent=root)
             finally:
                 root.destroy()
             return 2

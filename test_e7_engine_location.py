@@ -162,8 +162,84 @@ class EngineLocationTests(unittest.TestCase):
             self.assertEqual(gui.main(["--engine-dir", str(self.root / "missing")]), 2)
         root.return_value.withdraw.assert_called_once()
         root.return_value.destroy.assert_called_once()
+        self.assertEqual(dialog.call_args.args[0], "Engine folder unavailable")
         self.assertIn("Missing:", dialog.call_args.args[1])
         window.assert_not_called()
+
+    def test_incomplete_app_folder_reports_extract_zip_guidance_without_catalogs(self):
+        import e7_i18n
+        alone = self.root / "from zip"
+        alone.mkdir()
+        report = self.root / "verify-report.json"
+        e7_i18n._load_catalog.cache_clear()
+        self.addCleanup(e7_i18n._load_catalog.cache_clear)
+        with patch.object(gui, "PROJECT_DIR", alone), \
+                patch.object(gui, "ASSET_DIR", alone / "e7_gui_assets"), \
+                patch.object(e7_i18n, "_locale_directory", return_value=alone / "locales"), \
+                patch.object(gui.sys, "stderr", None), patch.object(gui.tk, "Tk") as root, \
+                patch.object(gui.messagebox, "showerror") as dialog, \
+                patch.object(gui, "RefreshGui") as window:
+            self.assertEqual(gui.main([]), 2)
+            title, message = dialog.call_args.args[:2]
+            self.assertEqual(title, "App folder incomplete")
+            self.assertIn("extract the entire ZIP", message)
+            self.assertIn("e7_gui_assets", message)
+            self.assertIn("locales/en.json", message)
+            self.assertNotIn("startup.", title)
+            self.assertNotIn("startup.", message)
+            # Even with a valid --engine-dir, missing companion files still abort before the GUI starts.
+            valid_engine = self.installation()
+            self.assertEqual(gui.main(["--engine-dir", str(valid_engine)]), 2)
+            self.assertEqual(
+                gui.main(["--verify", "--verification-report", str(report)]), 2
+            )
+        root.return_value.withdraw.assert_called()
+        root.return_value.destroy.assert_called()
+        window.assert_not_called()
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        self.assertIn("extract the entire ZIP", payload["error"])
+
+    def test_windowed_engine_error_falls_back_to_english_when_catalog_unreadable(self):
+        import e7_i18n
+        broken = self.root / "broken-locales"
+        (broken / "e7_gui_assets").mkdir(parents=True)
+        (broken / "locales").mkdir()
+        (broken / "locales" / "en.json").write_text("{corrupt", encoding="utf-8")
+        e7_i18n._load_catalog.cache_clear()
+        self.addCleanup(e7_i18n._load_catalog.cache_clear)
+        with patch.object(gui, "PROJECT_DIR", broken), \
+                patch.object(gui, "ASSET_DIR", broken / "e7_gui_assets"), \
+                patch.object(e7_i18n, "_locale_directory", return_value=broken / "locales"), \
+                patch.object(gui.sys, "stderr", None), patch.object(gui.tk, "Tk"), \
+                patch.object(gui.messagebox, "showerror") as dialog, \
+                patch.object(gui, "RefreshGui") as window:
+            self.assertEqual(gui.main(["--engine-dir", str(self.root / "missing")]), 2)
+        title, message = dialog.call_args.args[:2]
+        self.assertEqual(title, "Engine folder unavailable")
+        self.assertIn("Engine folder:", message)
+        self.assertIn("Missing:", message)
+        self.assertNotIn("startup.", title)
+        self.assertNotIn("startup.", message)
+        window.assert_not_called()
+
+    def test_frozen_launch_accepts_bundled_locales_when_assets_present(self):
+        import e7_i18n
+        app_dir = self.root / "frozen-no-external-locales"
+        (app_dir / "e7_gui_assets").mkdir(parents=True)
+        meipass = self.root / "meipass"
+        (meipass / "locales").mkdir(parents=True)
+        (meipass / "locales" / "en.json").write_text('{"startup.cli_description": "E7"}', encoding="utf-8")
+        e7_i18n._load_catalog.cache_clear()
+        self.addCleanup(e7_i18n._load_catalog.cache_clear)
+        with patch.object(gui, "PROJECT_DIR", app_dir), \
+                patch.object(gui, "ASSET_DIR", app_dir / "e7_gui_assets"), \
+                patch.object(e7_i18n.sys, "frozen", True, create=True), \
+                patch.object(e7_i18n.sys, "executable", str(app_dir / "E7 Secret Shop Refresh.exe")), \
+                patch.object(e7_i18n.sys, "_MEIPASS", str(meipass), create=True):
+            self.assertEqual(gui.missing_app_files(), [])
+            # Missing artwork still blocks launch (e.g. opened directly from a ZIP).
+            with patch.object(gui, "ASSET_DIR", app_dir / "missing-assets"):
+                self.assertEqual(gui.missing_app_files(), ["e7_gui_assets"])
 
 
 if __name__ == "__main__":
