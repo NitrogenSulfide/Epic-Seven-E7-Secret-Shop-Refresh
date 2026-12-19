@@ -75,6 +75,11 @@ def main():
                     problems.append('change target button overflows connection bar')
                 if app.stop_button.winfo_rooty() + app.stop_button.winfo_height() > app.winfo_rooty() + app.winfo_height() - app._dp(8):
                     problems.append('stop button below window')
+                gap_above_start = app.action_dock.winfo_rooty() - (
+                    app.details_button.winfo_rooty() + app.details_button.winfo_height()
+                )
+                if not app.settings_scroll.winfo_ismapped() and gap_above_start > app._dp(24):
+                    problems.append(f'dead blank space above Start/Stop ({gap_above_start}px)')
                 if app.theme_button.winfo_rootx() + app.theme_button.winfo_width() > app.header_frame.winfo_rootx() + app.header_frame.winfo_width():
                     problems.append('theme button overflows header')
                 if app.coffee_button.winfo_rootx() < app.version_button.winfo_rootx() + app.version_button.winfo_width():
@@ -150,6 +155,18 @@ def main():
                     problems.append('device too narrow')
                 if app.sound_button.winfo_reqwidth() > app.settings_canvas.winfo_width() - app._dp(10):
                     problems.append('sound checkbox clipped')
+                # Verify plain background + expanded Preferences + multiline setting_notice keeps Stop & notice visible.
+                app.plain_background_check.invoke()
+                app.setting_notice.set('Sound preference could not be saved: simulated multi-line disk permission error.')
+                settle(app)
+                win_bottom = app.winfo_rooty() + app.winfo_height() - app._dp(4)
+                if not app.setting_notice_label.winfo_ismapped() or \
+                        app.setting_notice_label.winfo_rooty() + app.setting_notice_label.winfo_height() > win_bottom:
+                    problems.append('multiline setting notice hidden or below window')
+                if app.stop_button.winfo_rooty() + app.stop_button.winfo_height() > win_bottom:
+                    problems.append('stop button pushed below window by multiline setting notice')
+                app.setting_notice.set('')
+                app.plain_background_check.invoke()
                 app.details_button.invoke()
                 app.change_target_button.invoke()
                 settle(app)

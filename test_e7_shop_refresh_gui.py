@@ -2187,6 +2187,64 @@ time.sleep(30)
         self.assertEqual(before[0], before[1])
         self.assertEqual(before[1], before[2])
 
+    def test_sidebar_hugs_controls_without_dead_void_even_on_tall_window(self):
+        self.app.deiconify()
+        self.app._apply_devices(['localhost:6520'], 'Connected.', '')
+        self.app.geometry(f'{self.app._dp(1360)}x{self.app._dp(920)}+20+20')
+        self._settle_layout()
+        self.app._update_settings_scroll(True)
+        self.app.update()
+        gap = self.app.action_dock.winfo_rooty() - (
+            self.app.details_button.winfo_rooty() + self.app.details_button.winfo_height()
+        )
+        self.assertLessEqual(gap, self.app._dp(24))
+        self.assertLess(
+            self.app.sidebar_card.winfo_height(),
+            self.app.right_panel.winfo_height() - self.app._dp(120),
+        )
+
+    def test_legacy_tall_window_geometry_migrates_once_preserving_width_and_persists_on_idle_flush(self):
+        self.gui_config.write_text(
+            '[GUI]\ncontrol_mode = ADB\nwindow_geometry = 1380x940+40+40\nwindow_maximized = False\n',
+            encoding='utf-8',
+        )
+        with patch.object(gui.RefreshGui, '_configure_scaling', lambda a: setattr(a, 'ui_scale', 1.0)), \
+             patch.object(gui.RefreshGui, '_screen_work_area', return_value=(0, 0, 1920, 1040)), \
+             patch.object(gui.window_state, 'is_geometry_visible', return_value=True), \
+             patch.object(gui.window_state, 'fit_geometry', side_effect=lambda g, **kw: g):
+            migrated_app = gui.RefreshGui()
+            migrated_app.withdraw()
+            try:
+                self.assertEqual(migrated_app._window_geometry, '1380x620+40+40')
+                migrated_app._flush_window_state()
+            finally:
+                migrated_app.destroy()
+            saved_ini = self.gui_config.read_text(encoding='utf-8')
+            self.assertIn('window_geometry = 1380x620+40+40', saved_ini)
+            self.assertIn('window_layout = 2', saved_ini)
+
+            # Once window_layout = 2 is saved, a custom tall window is never migrated again.
+            self.gui_config.write_text(
+                '[GUI]\ncontrol_mode = ADB\nwindow_geometry = 1380x940+40+40\nwindow_maximized = False\nwindow_layout = 2\n',
+                encoding='utf-8',
+            )
+            custom_app = gui.RefreshGui()
+            custom_app.withdraw()
+            try:
+                self.assertEqual(custom_app._window_geometry, '1380x940+40+40')
+            finally:
+                custom_app.destroy()
+
+    def test_startup_preference_read_error_maps_setting_notice_label(self):
+        self.gui_config.write_text('[GUI\nbroken_ini_without_closing_bracket\n', encoding='utf-8')
+        err_app = gui.RefreshGui()
+        err_app.withdraw()
+        try:
+            self.assertTrue(err_app.setting_notice.get())
+            self.assertEqual(err_app.setting_notice_label.winfo_manager(), 'grid')
+        finally:
+            err_app.destroy()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

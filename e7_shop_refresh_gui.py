@@ -721,6 +721,8 @@ class RefreshGui(tk.Tk):
         self._native_icons = None
         self._window_geometry = ''
         self._window_maximized = False
+        self._window_layout_version = 2
+        self._window_layout_pending = False
         self._default_window_geometry = ''
         self._window_min_size = (1, 1)
         self._persisted_window_state = ('', False)
@@ -884,8 +886,9 @@ class RefreshGui(tk.Tk):
         self._update_friendship_card()
         self._update_remaining_visibility()
         self._load_icon()
+        loaded_window_state = (self._window_geometry, bool(self._window_maximized))
         self._fit_initial_window()
-        self._persisted_window_state = (self._window_geometry, bool(self._window_maximized))
+        self._persisted_window_state = loaded_window_state
         self.bind('<Configure>', self._on_window_configure, add='+')
         self.after_idle(self._enable_window_state_tracking)
         self.bind('<Map>', self._schedule_native_icon, add='+')
@@ -951,11 +954,38 @@ class RefreshGui(tk.Tk):
         except (OSError, tk.TclError, AttributeError):
             pass
 
+    def _sync_setting_notice_visibility(self, *_):
+        label = getattr(self, 'setting_notice_label', None)
+        if label is None:
+            return
+        if self.setting_notice.get():
+            label.grid()
+        else:
+            label.grid_remove()
+        if hasattr(self, 'action_dock'):
+            self.action_dock.update_idletasks()
+        self._update_settings_scroll(True)
+
     def _update_settings_scroll(self, _event=None):
         if hasattr(self, '_settings_redraw'):
             self.settings_canvas.coords(self._settings_redraw, 0, 0, 1, 1)
+        content_h = max(self._dp(80), self.settings_controls.winfo_reqheight())
+        max_h = content_h
+        if hasattr(self, 'body_frame') and hasattr(self, 'action_dock'):
+            body_h = self.body_frame.winfo_height()
+            if body_h > self._dp(140):
+                dock_h = self.action_dock.winfo_reqheight()
+                max_h = max(self._dp(80), body_h - self._dp(32) - dock_h)
+        target_h = min(content_h, max_h)
+        if getattr(self, '_settings_canvas_h', None) != target_h:
+            self._settings_canvas_h = target_h
+            self.settings_canvas.configure(height=target_h)
+            if hasattr(self, 'sidebar_card'):
+                self.sidebar_card.update_idletasks()
+            if _event is not None and hasattr(self, 'scenery'):
+                self.scenery.schedule()
         self.settings_canvas.configure(scrollregion=self.settings_canvas.bbox(self.settings_controls_window))
-        if self.settings_controls.winfo_reqheight() > self.settings_canvas.winfo_height() + self._dp(2):
+        if content_h > target_h + self._dp(2):
             self.settings_scroll.grid(row=0, column=1, sticky="ns")
         else:
             self.settings_scroll.grid_remove()
@@ -1043,10 +1073,10 @@ class RefreshGui(tk.Tk):
         """(width, height, min_w, min_h) for a (left, top, right, bottom) work area."""
         margin = self._dp(24)
         width = min(self._dp(1200), area[2] - area[0] - margin * 2)
-        height = min(self._dp(760), area[3] - area[1] - margin * 2 - self._dp(32))
+        height = min(self._dp(620), area[3] - area[1] - margin * 2 - self._dp(32))
         # Small work areas remain usable through scrolling rather than a minimum
         # window size that extends beyond the monitor.
-        return width, height, min(self._dp(960), width), min(self._dp(600), height)
+        return width, height, min(self._dp(960), width), min(self._dp(520), height)
 
     def _fit_initial_window(self):
         left, top, screen_width, screen_height = self._screen_work_area()
@@ -1061,6 +1091,18 @@ class RefreshGui(tk.Tk):
         # smaller monitor than Tk's pick must not keep the bigger one's minimum.
         work_area = self._restore_work_area(saved_geometry, lambda area: self._window_sizes(area)[2:],
                                             screen_area)
+        # One-time migration from pre-compact v0.3.0 / early-overhaul tall saved geometry:
+        # compact only height, keep user width (clamped to monitor work area), and persist window_layout=2.
+        if getattr(self, '_window_layout_version', None) == 1:
+            self._window_layout_version = 2
+            self._window_layout_pending = bool(saved_geometry)
+            parsed = window_state.parse_geometry(saved_geometry) if saved_geometry and not saved_maximized else None
+            if parsed is not None and parsed[1] > height + self._dp(40):
+                migrated = f"{parsed[0]}x{height}+{parsed[2]}+{parsed[3]}"
+                saved_geometry = window_state.fit_geometry(migrated, fallback_work_area=work_area)
+                self._window_geometry = saved_geometry
+            if self._window_layout_pending:
+                self._schedule_window_state_save()
         restore_min = self._window_sizes(work_area)[2:]
         if saved_geometry and window_state.is_geometry_visible(
                 saved_geometry, min_size=restore_min, fallback_work_area=work_area):
@@ -1163,15 +1205,20 @@ class RefreshGui(tk.Tk):
             parser.add_section('GUI')
         parser['GUI']['window_geometry'] = geometry
         parser['GUI']['window_maximized'] = str(bool(maximized))
+        parser['GUI']['window_layout'] = '2'
         _write_gui_preferences(GUI_CONFIG_FILE, parser)
         self._persisted_window_state = (geometry, bool(maximized))
+        self._window_layout_pending = False
 
     def _save_window_state(self):
         self._window_state_job = None
         if getattr(self, '_restart_required', False):
             return
         current = self._capture_window_state()
-        if not current[0] or current == getattr(self, '_persisted_window_state', ('', False)):
+        if not current[0] or (
+            not getattr(self, '_window_layout_pending', False)
+            and current == getattr(self, '_persisted_window_state', ('', False))
+        ):
             return
         try:
             self._write_window_state()
@@ -1203,7 +1250,10 @@ class RefreshGui(tk.Tk):
         if getattr(self, '_restart_required', False):
             return
         current = self._capture_window_state()
-        if not current[0] or current == getattr(self, '_persisted_window_state', ('', False)):
+        if not current[0] or (
+            not getattr(self, '_window_layout_pending', False)
+            and current == getattr(self, '_persisted_window_state', ('', False))
+        ):
             return
         try:
             self._write_window_state()
@@ -2444,25 +2494,27 @@ class RefreshGui(tk.Tk):
         body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
-        # The sidebar is one solid rounded card (Scenery draws its outline):
-        # content inside it uses the plain panel colour, so scrolling has no
-        # background slices to re-cut and cannot tear.
+        # The sidebar is one solid rounded card (Scenery draws its outline) that
+        # hugs its controls vertically instead of leaving dead empty space above Start/Stop.
         self.sidebar_card = sidebar = ttk.Frame(body, padding=(dp(12), dp(10), dp(6), dp(10)))
-        sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, dp(14)))
-        sidebar.rowconfigure(0, weight=1)
-        self.settings_canvas = settings_canvas = tk.Canvas(sidebar, width=dp(370), bg="#f3f5f8", highlightthickness=0)
-        settings_canvas.grid(row=0, column=0, sticky="ns")
+        sidebar.grid(row=0, column=0, sticky="nw", padx=(0, dp(14)))
+        self.settings_canvas = settings_canvas = tk.Canvas(
+            sidebar, width=dp(370), height=dp(360), bg="#f3f5f8", highlightthickness=0
+        )
+        settings_canvas.grid(row=0, column=0, sticky="nsew")
         self.settings_scroll = settings_scroll = ttk.Scrollbar(sidebar, command=settings_canvas.yview)
         settings_canvas.configure(yscrollcommand=settings_scroll.set)
-        action_dock = ttk.Frame(sidebar, padding=(0, dp(8), dp(8), 0))
+        self.action_dock = action_dock = ttk.Frame(sidebar, padding=(0, dp(8), dp(8), 0))
         action_dock.grid(row=1, column=0, columnspan=2, sticky="ew")
+        body.bind("<Configure>", self._update_settings_scroll, add="+")
+        action_dock.bind("<Configure>", self._update_settings_scroll, add="+")
         self.settings_controls = controls = ttk.Frame(settings_canvas, padding=(0, 0, dp(8), 0))
         self.settings_controls_window = controls_window = settings_canvas.create_window((0, 0), window=controls, anchor="nw")
         controls.bind("<Configure>", self._update_settings_scroll)
         def resize_settings(event):
             settings_canvas.itemconfigure(controls_window, width=event.width)
             self._sync_connection_bar_wrap(event.width - dp(8))
-            self._update_settings_scroll()
+            self._update_settings_scroll(event)
         # Tk applies a window item's forced width only when the canvas redraws
         # the area under it; after the controls grow, nothing did, so they kept
         # their natural, wider size and were clipped. Touching this invisible
@@ -2476,7 +2528,7 @@ class RefreshGui(tk.Tk):
 
         # Compact target summary bar ("Background · Epic Seven (Steam)   [Change]").
         self.connection_bar = tk.Frame(controls, borderwidth=0, highlightthickness=dp(1), padx=dp(10), pady=dp(6))
-        self.connection_bar.grid(row=0, column=0, sticky="ew", pady=(0, dp(10)))
+        self.connection_bar.grid(row=0, column=0, sticky="ew", pady=(0, dp(7)))
         self.connection_bar.columnconfigure(0, weight=1)
         self.connection_summary_label = tk.Label(
             self.connection_bar, textvariable=self.connection_summary, font=self.heading_font,
@@ -2536,7 +2588,7 @@ class RefreshGui(tk.Tk):
         # Everyday settings stay visible: budget, what to buy, stop key, and Start/Stop.
         self.buy_icons = currency_icons(self, ASSET_DIR, dp(28))
         amounts = ttk.Frame(controls)
-        amounts.grid(row=2, column=0, sticky='ew', pady=(0, dp(10)))
+        amounts.grid(row=2, column=0, sticky='ew', pady=(0, dp(7)))
         for column in (0, 1):
             amounts.columnconfigure(column, weight=1, uniform='amounts')
         ttk.Label(amounts, text=t('budget.skystone_budget'), image=self.buy_icons.get('spent', ''), compound='left',
@@ -2565,11 +2617,11 @@ class RefreshGui(tk.Tk):
         self._update_gold_placeholder()
         self.settings_widgets.extend([self.gold_cap_entry, self.gold_placeholder])
         self.budget_summary = tk.StringVar()
-        ttk.Label(amounts, textvariable=self.budget_summary, style='Muted.TLabel', wraplength=dp(338)).grid(
+        ttk.Label(amounts, textvariable=self.budget_summary, style='Muted.TLabel', wraplength=dp(356)).grid(
             row=2, column=0, columnspan=2, sticky='w', pady=(dp(5), 0))
 
         buys = ttk.Frame(controls)
-        buys.grid(row=3, column=0, sticky='ew', pady=(0, dp(10)))
+        buys.grid(row=3, column=0, sticky='ew', pady=(0, dp(7)))
         ttk.Label(buys, text=t('item.buy'), style='Section.TLabel').grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, dp(4)))
         tiles = (('covenant_check', t('item.covenant'), t('item.covenant_gold_short'), 'covenant', self.buy_covenant,
                   t('item.covenant_gold_hint')),
@@ -2705,8 +2757,13 @@ class RefreshGui(tk.Tk):
         self.stop_button = ttk.Button(action_dock, text=t('session.stop'), style='Stop.TButton',
                                       command=self.stop_refresh, state=tk.DISABLED)
         self.stop_button.grid(row=0, column=1, sticky="nsew", padx=(dp(4), 0))
-        ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel",
-                  wraplength=dp(338)).grid(row=1, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
+        self.setting_notice_label = ttk.Label(
+            action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(356)
+        )
+        self.setting_notice_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
+        self.setting_notice_label.grid_remove()
+        self.setting_notice.trace_add('write', self._sync_setting_notice_visibility)
+        self._sync_setting_notice_visibility()
 
         self.budget.trace_add("write", lambda *_: self._update_ev())
         for var in (self.buy_friendship, self.buy_covenant, self.buy_mystic):
@@ -3003,7 +3060,7 @@ class RefreshGui(tk.Tk):
                 self.connection_panel.grid_remove()
             self.change_target_button.configure(text=t('connection.done') if expanded else t('connection.change'))
             self.update_idletasks()
-            self._update_settings_scroll()
+            self._update_settings_scroll(True)
 
     def _sync_connection_panel_auto(self, has_resolved_target):
         resolved = bool(has_resolved_target)
@@ -3179,6 +3236,10 @@ class RefreshGui(tk.Tk):
             self.sound_mystic.set(parser.getboolean('GUI', 'sound_mystic', fallback=True))
             self._window_geometry = parser.get('GUI', 'window_geometry', raw=True, fallback='').strip()
             try:
+                self._window_layout_version = parser.getint('GUI', 'window_layout', fallback=1)
+            except ValueError:
+                self._window_layout_version = 1
+            try:
                 self._window_maximized = parser.getboolean('GUI', 'window_maximized', fallback=False)
             except ValueError:  # a hand-edited value must not skip the preferences after it
                 self._window_maximized = False
@@ -3300,8 +3361,11 @@ class RefreshGui(tk.Tk):
         if geometry:
             parser['GUI']['window_geometry'] = geometry
             parser['GUI']['window_maximized'] = str(bool(getattr(self, '_window_maximized', False)))
+            parser['GUI']['window_layout'] = str(int(getattr(self, '_window_layout_version', 2)))
         _write_gui_preferences(GUI_CONFIG_FILE, parser)
         self._saved_pause_limit = pause_seconds
+        if geometry:
+            self._window_layout_pending = False
 
     def _save_sound_preference(self):
         try:
@@ -4935,7 +4999,7 @@ class RefreshGui(tk.Tk):
             self.settings_details.grid_remove()
         self.details_button.configure(text=('▾' if self.details_expanded else '▸')+t('settings.advanced_label'))
         self.update_idletasks()
-        self._update_settings_scroll()
+        self._update_settings_scroll(True)
 
     def _step_tap_jitter(self, step):
         if not self.tap_jitter_slider.instate(['disabled']):
