@@ -1,87 +1,27 @@
 # Purpose
 
-This is the Windows E7 Secret Shop Refresh GUI project. It preserves Solunium's
-upstream source history and adds NitrogenSulfide (Blue Natto)'s GUI and release work. It is
-separate from the native OldUnreal UT2004 workspace.
+Windows **E7 Secret Shop Refresh GUI** project (preserving Solunium's upstream source history + NitrogenSulfide / Blue Natto GUI and release work). Planned work and status live in `docs/BACKLOG.md` — check its Status table before proposing features and update it when items ship.
 
-# Working boundaries
+# Working Boundaries (Hard Rules)
 
-- Preserve the upstream GPL-3.0 licence, notices, authorship and Git history.
-  Keep the upstream README under docs/UPSTREAM-README.md.
-- Maintain source here. Treat the old General/scripts copy and extraction
-  backups as recovery material; compare current files before any later migration.
-- Installed engine binaries, emulator state, settings and history are external
-  runtime data. Never commit personal INIs, device identifiers, history or logs.
-- Do not launch the real engine, ADB sessions or calibration, or spend game
-  currency, without an explicit request for those live checks. Use fake engines
-  and temporary files for automated tests.
-- Restrict process management to processes owned by this GUI session. Do not
-  terminate unrelated game, emulator, ADB or launcher processes.
-- Coordinate GUI tests that require the user's desktop. Do not silently take
-  mouse/keyboard focus. Inspect screenshots for any visual change; mark missing
-  visual evidence incomplete.
-- Retain the supplied icon as requested by the owner on 2026-10-03. Preserve its
-  origin and credit record. Do not claim the owner owns third-party artwork or
-  that credit establishes redistribution rights. Do not replace the icon automatically.
-- Keep sound credits and asset provenance. The software GPL licence does not
-  relicense third-party artwork or audio.
-- Use ignored .local-state/ for local receipts and scratch/ for experiments.
-  Keep generated packages under ignored dist/. Do not install software,
-  retarget desktop shortcuts, change the installed engine, push, or publish as
-  part of ordinary source preparation.
+- **Upstream & licensing:** preserve the GPL-3.0 licence, notices, authorship, Git history, and `docs/UPSTREAM-README.md`. **Never push to Solunium's upstream repository.**
+- **Tier-1 git flow:** `origin/main` is the sole source of truth; local `main` mirrors on Orlando and Mint are read-only (`git pull --ff-only` only). Run `general/tools/git-preflight/preflight.py` before building, installing, or releasing; push Orlando branches and merge to `origin/main` before Mint runs final live installs. Orlando owns Windows GUI/soak/`.ps1` builds and Mint handles Linux Steam (`work/linux-steam` / `linux/*`).
+- **Runtime data & live game safety:** installed engine binaries, emulator state, settings, and history are external — never commit personal INIs, device IDs, history, or logs. Never launch the real engine, ADB, calibration, or spend game currency without an explicit request (use fake engines/temp dirs in tests). Only manage processes owned by this GUI session; never kill unrelated game/emulator/ADB/launcher processes.
+- **Asset provenance:** retain the owner-supplied icon (2026-10-03) and sound credits with origin/provenance records — never replace the icon automatically or claim third-party redistribution rights (GPL covers code, not third-party art/audio).
+- **Local paths:** use ignored `.local-state/` (receipts), `scratch/` (experiments), and `dist/` (builds). Treat old `General/scripts` copies as recovery material only. Do not install software, retarget shortcuts, change the installed engine, push, or publish during ordinary source prep.
+- **Desktop & visual QA:** coordinate foreground GUI checks; inspect screenshots for visual changes (otherwise mark visual validation incomplete).
 
-# Backlog
+# Review & Release Gates
 
-Planned work and its status live in docs/BACKLOG.md. Read its Status table before
-proposing features, and update it when an item ships.
+- Follow global risk-tiered cross-family review (`Neon ↔ Codex`; non-builder reviews, 1 round per feature, skip docs/trivial/visual-only tweaks).
+- **Release-candidate review:** record comparison-base commit, candidate commit, and exact package SHA-256s; list blockers with file/line/repro and incomplete checks separately. Reviewer never edits, deploys, merges, or publishes. Automated checks, review, live-game verification, and publication approval (naming the exact package and destination) are separate gates.
 
-# Model and review
+# Development Loop (2026-11-30)
 
-Respect the user's selected model and reasoning effort. Machine-specific Codex
-configuration remains ignored. Helper agents are opt-in.
+- **Quick round:** run changed-file tests via `python tools/run_tests_parallel.py $(python tools/pick_tests.py main)` under `tools/run_tests_hidden_desktop.py` (~1–2 min) + screenshots for visual changes. GUI-only tweaks are tested from source; engine/elevation/packaging changes need a real build.
+- **Pre-merge:** `python tools/premerge.py` (diff check, `compileall`, picked tests; `--full` runs all modules, matching `.github/workflows/tests.yml`).
+- **Release candidate:** `python tools/run_tests_parallel.py -j 8` (~5 min), signed build, and required cross-family review.
 
-Claude is the primary agent: it plans, edits, builds and tests. Codex is a
-read-only second reviewer and edits only when the user starts Codex directly
-and asks it to, under the same rules. For code changes Claude runs
-`codex-review` (or `codex-review SINCE`), judges each finding independently,
-and reports which were accepted or rejected and why; one round per change.
-Skip it for docs-only and trivial changes.
+# Local Artifact Retention
 
-Invoke an independent reviewer when the user requests release-candidate review.
-Record the comparison-base commit, candidate commit and exact package SHA-256s.
-Report concrete blockers with source lines/package members, reproduction and
-evidence, and list incomplete checks separately. The reviewer must not edit,
-deploy, merge or publish.
-
-Automated checks, independent review, live-engine/game verification and
-publication approval are separate gates. Approval names the exact package and
-destination. Never push to Solunium's upstream repository.
-
-# Development loop
-
-Quick rounds and release candidates have different gates (owner decision 2026-11-30).
-
-- Quick round (a change the owner will try): run the tests for what changed,
-  `python tools/run_tests_parallel.py $(python tools/pick_tests.py main)`, under
-  tools/run_tests_hidden_desktop.py (about 1-2 min), plus screenshots for any visual change.
-  The owner tries GUI-only changes from source through a local dev launcher (no build);
-  engine changes, elevation-sensitive behaviour and packaging need a real build.
-- Before a branch merges: `python tools/premerge.py` (diff check, compileall, the picked tests
-  under Xvfb or the hidden desktop); `--full` runs every module. GitHub Actions
-  (.github/workflows/tests.yml) runs `premerge.py origin/main --full` on Ubuntu and Windows.
-- Release candidate: the full suite in parallel (`python tools/run_tests_parallel.py -j 8`,
-  about 5 min; slow modules are split per test), a signed build, and the review tiers in
-  full, including Codex where required.
-- Small UI tweaks are made directly; larger multi-file features go to a helper builder. One
-  review by the agent that did not build, once per feature; skip review for visual tweaks
-  whose real gate is the owner's check.
-
-# Local artifact retention
-
-Keep the current version plus five previous distinct versions as complete local
-packages. Preserve compact iteration notes, source/evidence, screenshots, logs,
-package receipts and SHA-256s for older versions. Follow docs/LOCAL-RETENTION.md
-and the General/scripts/e7_release_retention.py preview/archive workflow after
-verified releases. Review the exact payload deletion scope before pruning;
-never delete source Git checkouts, generic workspace recovery snapshots, shared
-fixtures, installed runtime data or held versions automatically.
+Keep current + 5 previous distinct full packages and compact receipts/SHA-256s for older ones (`docs/LOCAL-RETENTION.md` + `General/scripts/e7_release_retention.py`). Review exact deletion scope before pruning; never delete Git checkouts, recovery snapshots, shared fixtures, installed runtime data, or held versions.
