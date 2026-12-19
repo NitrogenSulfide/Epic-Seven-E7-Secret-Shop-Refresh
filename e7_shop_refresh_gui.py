@@ -31,8 +31,8 @@ from e7_history import (HistoryChangedError, delete_sessions, export_sessions,
 from e7_input_trace import BoundedSessionLog, format_trace_line
 from e7_session_estimate import SessionEstimate
 from e7_appearance import (Scenery, THEME_MORPH_INTERVAL_MS, ThemeHint, avatar_icon, bug_icon, coffee_icon,
-                           currency_icons, github_icon, star_icon, theme_icon, theme_morph_frames, update_icon)
-from e7_links import REPOSITORY, PROFILE, release_url, bug_report_url
+                           currency_icons, star_icon, theme_icon, theme_morph_frames, update_icon)
+from e7_links import REPOSITORY, release_url, bug_report_url
 from e7_about import AboutDialog, UpdateDialog, UpdateProgressDialog
 from e7_titlebar import all_toplevels, use_dark_title_bar
 from e7_update_check import (CheckResult, RECHECK_MS, STARTUP_DELAY_MS, automatic_check_supported, cached_result,
@@ -816,6 +816,11 @@ class RefreshGui(tk.Tk):
         self._last_valid_pause_limit = POINTER_PAUSE_LIMIT
         self._saved_pause_limit = POINTER_PAUSE_LIMIT
         self.details_expanded = False
+        self.target_expanded = False
+        self._target_user_toggled = False
+        self._last_target_resolved = None
+        self._friendship_shown = None
+        self.connection_summary = tk.StringVar(value="")
         self._history_signature = None
         self._history_sort = None
         self._history_items = {}
@@ -865,9 +870,19 @@ class RefreshGui(tk.Tk):
         self.status.trace_add('write', lambda *_: self.tracker.status_changed())
         self.status.trace_add('write', lambda *_: self._update_compact_button())
         self.status.trace_add('write', lambda *_: self.status.get() != 'Paused' and self._clear_pointer_alert())
+        self.status.trace_add('write', lambda *_: self._update_remaining_visibility())
+        self.device.trace_add('write', lambda *_: self._update_connection_summary())
+        self.mouse_target.trace_add('write', lambda *_: self._update_connection_summary())
+        self.progress_text.trace_add('write', lambda *_: self._schedule_layout())
+        self.remaining_display.trace_add('write', lambda *_: self._schedule_layout())
+        self.buy_friendship.trace_add('write', lambda *_: self._update_friendship_card())
+        self.friendship.trace_add('write', lambda *_: self._update_friendship_card())
         self._apply_theme_mode_state()
         self._apply_theme()
         self._update_home_ui_hint()
+        self._update_connection_summary()
+        self._update_friendship_card()
+        self._update_remaining_visibility()
         self._load_icon()
         self._fit_initial_window()
         self._persisted_window_state = (self._window_geometry, bool(self._window_maximized))
@@ -1027,11 +1042,11 @@ class RefreshGui(tk.Tk):
     def _window_sizes(self, area):
         """(width, height, min_w, min_h) for a (left, top, right, bottom) work area."""
         margin = self._dp(24)
-        width = min(self._dp(1500), area[2] - area[0] - margin * 2)
-        height = min(self._dp(940), area[3] - area[1] - margin * 2 - self._dp(32))
+        width = min(self._dp(1200), area[2] - area[0] - margin * 2)
+        height = min(self._dp(760), area[3] - area[1] - margin * 2 - self._dp(32))
         # Small work areas remain usable through scrolling rather than a minimum
         # window size that extends beyond the monitor.
-        return width, height, min(self._dp(1100), width), min(self._dp(700), height)
+        return width, height, min(self._dp(960), width), min(self._dp(600), height)
 
     def _fit_initial_window(self):
         left, top, screen_width, screen_height = self._screen_work_area()
@@ -1391,6 +1406,10 @@ class RefreshGui(tk.Tk):
         style.configure('Alert.TLabel', foreground='#fca5a5' if dark else '#b91c1c')
         style.configure('Status.TLabel', foreground=('#fbbf24' if dark else '#92400e') if self.status.get() in ('Waiting for game','Waiting for game window') else ('#60a5fa' if dark else '#2563eb'))
         self._style_home_ui_banner()
+        if hasattr(self, 'connection_bar'):
+            self.connection_bar.configure(bg=field, highlightbackground=border)
+            self.connection_summary_label.configure(bg=field, fg=fg)
+        style.configure('Subtle.TSeparator', background=border)
         for name in ('TEntry', 'TCombobox', 'TSpinbox'):
             style.configure(name, background=field, fieldbackground=field, foreground=fg, insertcolor=fg, bordercolor=border, lightcolor=border, darkcolor=border, arrowcolor=fg)
             style.map(name, background=[('disabled', bg), ('readonly', field)], fieldbackground=[('disabled', bg), ('readonly', field)], foreground=[('disabled', muted), ('readonly', fg)], arrowcolor=[('disabled', muted), ('!disabled', fg)])
@@ -1432,8 +1451,6 @@ class RefreshGui(tk.Tk):
         self.star_image = star_icon(self, self._dp(18), dark)
         self.star_button.configure(image=self.star_image or '',
                                    text=t('app.star') if self.star_image else f'★ {t("app.star")}')
-        self.follow_image = github_icon(self, ASSET_DIR, self._dp(18), dark, color='#60a5fa' if dark else '#2563eb')
-        self.follow_button.configure(image=self.follow_image or '', text=t('app.follow'))
         if hasattr(self, 'scenery'):
             self.scenery.schedule()
         if self.about_window is not None and self.about_window.winfo_exists():
@@ -1960,9 +1977,12 @@ class RefreshGui(tk.Tk):
         if suggestion == 'Background' and not self.connection_warning:
             reminder = t('mode.background_detected')
         hint = self.connection_warning or reminder
+        adb_reminder = (self.control_mode.get() == 'ADB' and not self.adb_hint_dismissed.get())
+        attention_needed = bool(self.connection_warning or suggestion or waiting or adb_reminder)
+        show_banner = attention_needed and not self.home_ui_hint_dismissed
         # The idle rescan calls this every few seconds; restyling ttk and
         # relaying out the dashboard when nothing changed causes visible hitches.
-        state = (hint, suggestion, waiting, bool(self.connection_warning), self.dark_mode.get())
+        state = (hint, suggestion, waiting, bool(self.connection_warning), self.dark_mode.get(), show_banner)
         if state == self._home_ui_state:
             return
         self._home_ui_state = state
@@ -1972,6 +1992,11 @@ class RefreshGui(tk.Tk):
             self.home_ui_action.grid()
         else:
             self.home_ui_action.grid_remove()
+        if show_banner:
+            self.home_ui_banner.grid()
+        else:
+            self.home_ui_banner.grid_remove()
+        self._sync_session_messages_visibility()
         self._style_home_ui_banner()
         dark = self.dark_mode.get()
         ttk.Style(self).configure('Status.TLabel', foreground=('#fbbf24' if dark else '#92400e') if waiting else ('#60a5fa' if dark else '#2563eb'))
@@ -2015,16 +2040,17 @@ class RefreshGui(tk.Tk):
                 self._append_log(f'ADB reminder preference save failed: {exc}\n')
         self.home_ui_hint_dismissed = True
         self.home_ui_banner.grid_remove()
+        self._sync_session_messages_visibility()
         self._schedule_layout()
 
-    def _relayout_on_critical_change(self):
-        """Lay out again when the status starts or stops needing attention.
+    def _important_detail_active(self):
+        if self.status.get() == 'Paused' and self.pointer_alert.get():
+            return False
+        return self.status.get() in CRITICAL_STATUSES or bool(self._gold_stop_reason or self._dry_run_passed)
 
-        The short-window layout hides the session messages on the History and
-        Diagnostics tabs unless the status is critical; without this a failure
-        (and its Copy Report button) stayed hidden until something else moved.
-        """
-        if (self.status.get() in CRITICAL_STATUSES) != getattr(self, '_layout_critical', None):
+    def _relayout_on_critical_change(self):
+        """Lay out again when the status starts or stops needing attention."""
+        if self._important_detail_active() != getattr(self, '_layout_critical', None):
             self._schedule_layout()
 
     def _schedule_layout(self, _event=None):
@@ -2034,15 +2060,97 @@ class RefreshGui(tk.Tk):
             self.after_cancel(self._layout_job)
         self._layout_job = self.after(35, self._layout_dashboard)
 
+    def _on_notebook_tab_changed(self, _event=None):
+        self._schedule_layout()
+        if hasattr(self, 'scenery'):
+            self.scenery.schedule()
+
+    def _friendship_card_visible(self):
+        running = self._checking_connection or (self.process is not None and self.process.poll() is None)
+        if running and self.run_settings is not None:
+            return bool(self.run_settings.buy_friendship) or self.friendship.get() not in ('', '—', '0')
+        return bool(self.buy_friendship.get()) or self.friendship.get() not in ('', '—', '0')
+
+    def _update_friendship_card(self):
+        if not hasattr(self, 'metric_cards') or len(self.metric_cards) < 5:
+            return
+        visible = self._friendship_card_visible()
+        if visible == self._friendship_shown:
+            return
+        self._friendship_shown = visible
+        if not visible:
+            self.metric_cards[4].grid_remove()
+        self._schedule_layout()
+        if hasattr(self, 'scenery'):
+            self.scenery.schedule()
+
+    def _remaining_active(self):
+        return self.status.get() in ('Starting', 'Running', 'Paused', 'Waiting for game',
+                                     'Waiting for game window', 'Calibrating')
+
+    def _update_remaining_visibility(self):
+        label = getattr(self, 'remaining_label', None)
+        if label is None:
+            return
+        if self._remaining_active():
+            label.grid()
+        else:
+            label.grid_remove()
+        self._schedule_layout()
+
+    def _sync_session_messages_visibility(self):
+        if not hasattr(self, 'session_messages'):
+            return
+        children = (
+            getattr(self, 'home_ui_banner', None),
+            getattr(self, 'pointer_alert_label', None),
+            getattr(self, 'detail_label', None),
+            getattr(self, 'report_actions', None),
+        )
+        if any(widget is not None and widget.winfo_manager() != '' for widget in children):
+            self.session_messages.grid()
+        else:
+            self.session_messages.grid_remove()
+
+    def _sync_pointer_alert_visibility(self, *_):
+        if not hasattr(self, 'pointer_alert_label'):
+            return
+        if self.pointer_alert.get():
+            self.pointer_alert_label.grid()
+        else:
+            self.pointer_alert_label.grid_remove()
+        self._sync_session_messages_visibility()
+        if hasattr(self, 'right_panel'):
+            self._schedule_layout()
+
     def _layout_dashboard(self):
         self._layout_job = None
         left, top, right, bottom = self._dashboard_pad
-        width = self.right_panel.winfo_width() - left - right  # inside the card's padding
-        self.home_ui_notice.configure(wraplength=max(self._dp(200), width-self._dp(75)))
-        self.detail_label.configure(wraplength=max(self._dp(250), width-self._dp(12)))
-        self.diagnostics_label.configure(wraplength=max(self._dp(250), width-self._dp(60)))
-        self.remaining_label.configure(wraplength=max(self._dp(250), width-self._dp(12)))
-        inline_logs = width-self._dp(28) >= sum(widget.winfo_reqwidth() for widget in (
+        width = max(self._dp(260), self.right_panel.winfo_width() - left - right)
+        tab_width = max(self._dp(240), width - self._dp(16))
+        self.home_ui_notice.configure(wraplength=max(self._dp(200), width - self._dp(75)))
+        self.pointer_alert_label.configure(wraplength=max(self._dp(220), width - self._dp(12)))
+        self.detail_label.configure(wraplength=max(self._dp(240), width - self._dp(12)))
+        self.diagnostics_label.configure(wraplength=max(self._dp(240), tab_width - self._dp(44)))
+        self.history_label.configure(wraplength=max(self._dp(240), tab_width - self._dp(12)))
+        if hasattr(self, 'progress_text_label') and hasattr(self, 'remaining_label'):
+            rem_active = self._remaining_active()
+            prog_w = self.ui_font.measure(self.progress_text.get())
+            rem_w = self.ui_font.measure(self.remaining_display.get()) if rem_active else 0
+            if rem_active and prog_w + rem_w + self._dp(20) <= tab_width:
+                self.progress_text_label.configure(wraplength=max(self._dp(140), tab_width - rem_w - self._dp(16)))
+                self.remaining_label.configure(wraplength=max(self._dp(120), tab_width))
+                self.remaining_label.grid(row=1, column=1, columnspan=1, sticky='e',
+                                          padx=(self._dp(12), 0), pady=(self._dp(4), 0))
+            elif rem_active:
+                self.progress_text_label.configure(wraplength=max(self._dp(180), tab_width - self._dp(4)))
+                self.remaining_label.configure(wraplength=max(self._dp(180), tab_width - self._dp(4)))
+                self.remaining_label.grid(row=2, column=0, columnspan=2, sticky='w',
+                                          padx=(0, 0), pady=(self._dp(2), 0))
+            else:
+                self.progress_text_label.configure(wraplength=max(self._dp(180), tab_width - self._dp(4)))
+                self.remaining_label.grid_remove()
+        inline_logs = tab_width - self._dp(12) >= sum(widget.winfo_reqwidth() for widget in (
             self.trace_check, self.open_logs_button, self.copy_diagnostics_button)) + self._dp(20)
         self.trace_check.grid(columnspan=1 if inline_logs else 3)
         self.open_logs_button.grid(row=0 if inline_logs else 1, column=1 if inline_logs else 0,
@@ -2050,66 +2158,123 @@ class RefreshGui(tk.Tk):
                                    pady=(0 if inline_logs else self._dp(6), 0))
         self.copy_diagnostics_button.grid(row=0 if inline_logs else 1, column=2,
                                           pady=(0 if inline_logs else self._dp(6), 0))
-        # Test recognition shares the tidy row when it fits, else gets its own row under Open Logs.
-        inline_test = width-self._dp(28) >= self.tidy_check.winfo_reqwidth() + \
+        inline_test = tab_width - self._dp(12) >= self.tidy_check.winfo_reqwidth() + \
             self.test_recognition_button.winfo_reqwidth() + self._dp(20)
         self.test_recognition_button.grid(row=0 if inline_test else 1, column=1 if inline_test else 0,
                                           sticky='e' if inline_test else 'w',
                                           padx=(self._dp(8) if inline_test else 0, 0),
                                           pady=(0 if inline_test else self._dp(6), 0))
-        self.history_label.configure(wraplength=max(self._dp(250), width-self._dp(12)))
-        # Keep Mystic and Friendship adjacent even when the cards wrap.
-        minimum_card = max(self.heading_font.measure(t('session.skystone_spent_estimated')) + self._dp(38), self.value_font.measure("12h 59m 59s")) + self._dp(32)
-        columns = 5 if width >= minimum_card*5+self._dp(24) else 3 if width >= minimum_card*3+self._dp(12) else 2
-        for i in range(len(self.metric_cards)):
-            self.metrics.columnconfigure(i, weight=1 if i < columns else 0, minsize=0, uniform="metrics" if i < columns else "")
-        for i, card in enumerate(self.metric_cards):
-            row,column,span=(0,0,2) if columns==2 and i==0 else ((i+1)//2,(i+1)%2,1) if columns==2 else (i//columns,i%columns,1)
-            card.grid(row=row,column=column,columnspan=span,sticky="nsew",padx=(0 if column==0 else self._dp(6),0),pady=(0,self._dp(6) if columns<5 else 0))
-            # A caption wider than its card (a wider fallback font such as DejaVu
-            # Sans, or a long translation) wraps instead of being cut off.
-            card_width = width*span/columns - (self._dp(6) if column else 0)
-            icon = self.metric_icons[i]
-            caption_width = card_width - self._dp(20) - (icon.winfo_reqwidth() + self._dp(8) if icon else 0)
-            self.metric_captions[i].configure(wraplength=max(self._dp(60), int(caption_width)))
-        # Measure both messages even when detail is hidden in a short window,
-        # so hiding it cannot flip the layout back and forth on the next pass.
-        banner_height = 0 if self.home_ui_hint_dismissed else self.home_ui_banner.winfo_reqheight() + self._dp(6)
-        messages_height = banner_height + self.detail_label.winfo_reqheight()
-        required_height = sum(widget.winfo_reqheight() for widget in (self.session_title, self.metrics, self.progress_frame, self.history_header, self.history_label)) + messages_height + self.table_rowheight*6 + self._dp(160)
-        inner_height = self.right_panel.winfo_height() - top - bottom
-        compact = inner_height < required_height
-        if compact != self.compact_history:
-            self.compact_history = compact
-            for widget in (self.history_header, self.history_frame, self.history_label):
-                widget.grid_forget()
-            if compact:
-                self.notebook.add(self.history_tab, text=t('history.tab'))
-                self.history_header.grid(in_=self.history_tab, row=0, column=0, sticky="ew", pady=(0, self._dp(6)))
-                self.history_frame.grid(in_=self.history_tab, row=1, column=0, sticky="nsew")
-                self.history_label.grid(in_=self.history_tab, row=2, column=0, sticky="w", pady=(self._dp(6), 0))
-                self.right_panel.rowconfigure(6, weight=0, minsize=0)
+        visible_indices = list(range(len(self.metric_cards))) if self._friendship_card_visible() else [0, 1, 2, 3]
+        visible_cards = [self.metric_cards[i] for i in visible_indices]
+        count = len(visible_cards)
+        if count < len(self.metric_cards):
+            self.metric_cards[-1].grid_remove()
+        if hasattr(self, 'history_title_label'):
+            buttons_w = sum(btn.winfo_reqwidth() for btn in (
+                self.export_history_button, self.delete_history_button, self.clear_history_button)) + self._dp(24)
+            title_w = self.history_title_label.winfo_reqwidth()
+            if tab_width >= title_w + buttons_w:
+                self.history_title_label.grid()
             else:
-                self.notebook.forget(self.history_tab)
-                self.history_header.grid(row=5, column=0, sticky="ew", pady=(self._dp(16), self._dp(6)))
-                self.history_frame.grid(row=6, column=0, sticky="nsew")
-                self.history_label.grid(row=7, column=0, sticky="w", pady=(self._dp(6), 0))
-                self.right_panel.rowconfigure(6, weight=2, minsize=self.table_rowheight*3+self._dp(55))
-        top_height = sum(widget.winfo_reqheight() for widget in (self.session_title, self.metrics, self.progress_frame)) + messages_height + self._dp(40)
-        condensed = compact and inner_height < top_height + self.table_rowheight*2 + self._dp(90)
-        self.session_title.grid_remove() if condensed else self.session_title.grid()
-        critical_detail = self.status.get() in CRITICAL_STATUSES
-        self._layout_critical = critical_detail  # a status crossing this line lays out again
-        self.detail_label.grid_remove() if condensed and not critical_detail else self.detail_label.grid()
-        content_selected = compact and self.notebook.select() != self.notebook.tabs()[0]
-        for widget in (self.metrics, self.progress_frame):
-            widget.grid_remove() if content_selected else widget.grid()
-        # A short window (1920 x 1080 at 200%) still squeezed History below two rows
-        # under the reminder banner; it returns with the Activity tab, and a
-        # problem that needs attention keeps its message in view.
-        hide_messages = condensed and content_selected and not critical_detail
-        self.session_messages.grid_remove() if hide_messages else self.session_messages.grid()
-        self.right_panel.rowconfigure(4, minsize=self.table_rowheight*(2 if condensed else 3)+self._dp(55))
+                self.history_title_label.grid_remove()
+        inner_height = self.right_panel.winfo_height() - top - bottom
+        short_viewport = self._dp(60) < inner_height < self._dp(455)
+        self.right_panel.configure(
+            padding=(left, self._dp(4), right, self._dp(4)) if short_viewport else self._dashboard_pad
+        )
+        self.session_tab.configure(padding=self._dp(2) if short_viewport else self._dp(6))
+        tab_pad = self._dp(4 if short_viewport else 12)
+        tab_width = max(self._dp(240), width - tab_pad - self._dp(12))
+        # Try fitting all visible cards on one row first, requiring every card's caption width
+        # to fit each individual word without mid-word wrapping; fall back to 3 or 2 columns.
+        pad_x = self._dp(18)
+        for card_idx in visible_indices:
+            self.metric_cards[card_idx].configure(
+                padding=(self._dp(6), self._dp(2)) if short_viewport else (self._dp(8), self._dp(5))
+            )
+            self.metric_values[card_idx].configure(font=self.heading_font if short_viewport else '')
+        def fits_columns(cols):
+            col_w = (tab_width - self._dp(6) * (cols - 1)) / cols
+            cap_w = col_w - pad_x
+            for card_idx in visible_indices:
+                words = self.metric_captions[card_idx].cget('text').split()
+                min_word = max((self.heading_font.measure(w) for w in words), default=0)
+                if cap_w < min_word + self._dp(2):
+                    return False
+                self.metric_captions[card_idx].configure(wraplength=max(min_word + self._dp(2), int(cap_w)))
+            self.metrics.update_idletasks()
+            if cols >= 4:
+                total_req = sum(self.metric_cards[card_idx].winfo_reqwidth() for card_idx in visible_indices)
+                return total_req + self._dp(6) * (cols - 1) <= tab_width - self._dp(6)
+            return all(
+                self.metric_cards[card_idx].winfo_reqwidth() <= int(col_w)
+                for card_idx in visible_indices
+            )
+        one_row = fits_columns(count)
+        if one_row:
+            columns = count
+        elif count == 5 and fits_columns(3):
+            columns = 3
+        else:
+            columns = 2
+        short_cards = short_viewport
+        split_five_three = (count == 5 and columns == 3)
+        grid_cols = 6 if split_five_three else columns
+        uniform_group = "metrics" if (split_five_three or columns < 4) else ""
+        for i in range(6):
+            self.metrics.columnconfigure(i, weight=1 if i < grid_cols else 0, minsize=0,
+                                         uniform=uniform_group if i < grid_cols else "")
+        for i, card_idx in enumerate(visible_indices):
+            card = self.metric_cards[card_idx]
+            icon = self.metric_icons[card_idx]
+            caption = self.metric_captions[card_idx]
+            val_label = self.metric_values[card_idx]
+            if split_five_three:
+                if i < 3:
+                    row, column, span = 0, i * 2, 2
+                    card_width = (tab_width - self._dp(6) * 2) / 3
+                else:
+                    row, column, span = 1, (i - 3) * 3, 3
+                    card_width = (tab_width - self._dp(6)) / 2
+                total_rows = 2
+            elif count == 5 and columns == 2:
+                row, column, span = (0, 0, 2) if i == 0 else ((i + 1) // 2, (i + 1) % 2, 1)
+                col_w = (tab_width - self._dp(6)) / 2
+                card_width = col_w * span + self._dp(6) * (span - 1)
+                total_rows = 3
+            else:
+                row, column, span = i // columns, i % columns, 1
+                col_w = (tab_width - self._dp(6) * (columns - 1)) / columns
+                card_width = col_w * span + self._dp(6) * (span - 1)
+                total_rows = (count + columns - 1) // columns
+            words = caption.cget('text').split()
+            min_word = max((self.heading_font.measure(w) for w in words), default=self._dp(44))
+            card.configure(padding=(self._dp(6), self._dp(2)) if short_cards else (self._dp(8), self._dp(5)))
+            val_label.configure(font=self.heading_font if short_cards else '')
+            val_pady = 0 if short_cards else (self._dp(2), 0)
+            caption.grid(row=0, column=0, columnspan=2, sticky='w')
+            if icon is not None:
+                icon.grid(row=1, column=0, sticky='w', padx=(0, self._dp(5 if short_cards else 6)), pady=val_pady)
+            val_label.grid(row=1, column=1 if icon is not None else 0, sticky='w', padx=0, pady=val_pady)
+            caption_width = card_width - pad_x
+            caption.configure(wraplength=max(min_word, int(caption_width)))
+            card.grid(row=row, column=column, columnspan=span, sticky="nsew",
+                      padx=(0 if column == 0 else self._dp(6), 0),
+                      pady=(0, self._dp(2 if short_cards else 5) if row < total_rows - 1 else 0))
+        self.progress_frame.grid_configure(pady=(self._dp(2), self._dp(2)) if short_cards else (self._dp(7), self._dp(7)))
+        self.metrics.update_idletasks()
+        critical_detail = self._important_detail_active()
+        self._layout_critical = critical_detail
+        banner_h = self.home_ui_banner.winfo_reqheight() + self._dp(6) if self.home_ui_banner.winfo_ismapped() else 0
+        pointer_h = self.pointer_alert_label.winfo_reqheight() + self._dp(4) if self.pointer_alert_label.winfo_ismapped() else 0
+        needed = banner_h + pointer_h + self.detail_label.winfo_reqheight() + self.metrics.winfo_reqheight() + \
+            self.progress_frame.winfo_reqheight() + self.table_rowheight * 3 + self._dp(95)
+        condensed = inner_height > self._dp(60) and inner_height < needed
+        if condensed and not critical_detail:
+            self.detail_label.grid_remove()
+        else:
+            self.detail_label.grid()
+        self._sync_session_messages_visibility()
 
     def _play_session_sound(self, outcome):
         if not self.sound_enabled.get():
@@ -2172,17 +2337,17 @@ class RefreshGui(tk.Tk):
         dp = self._dp
         self.ui_font = tkfont.Font(self, family="Segoe UI", size=12)
         self.heading_font = tkfont.Font(self, family="Segoe UI", size=12, weight="bold")
-        self.value_font = tkfont.Font(self, family="Segoe UI", size=20, weight="bold")
+        self.value_font = tkfont.Font(self, family="Segoe UI", size=15, weight="bold")
         for name in ("TkDefaultFont", "TkTextFont"):
             tkfont.nametofont(name, root=self).configure(family="Segoe UI", size=12)
         style = ttk.Style(self)
         style.theme_use("clam")
         style.configure("TFrame", background="#f3f5f8")
         style.configure("TLabel", background="#f3f5f8", foreground="#1e293b", font=self.ui_font)
-        style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
+        style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"))
         style.configure("Muted.TLabel", foreground="#64748b")
         style.configure("Value.TLabel", font=self.value_font)
-        style.configure("TButton", font=self.ui_font, padding=(dp(12), dp(7)))
+        style.configure("TButton", font=self.ui_font, padding=(dp(12), dp(6)))
         style.configure("TEntry", font=self.ui_font, padding=dp(5))
         style.configure("TCombobox", font=self.ui_font, padding=dp(5), arrowsize=dp(20))
         style.configure("TSpinbox", font=self.ui_font, padding=dp(5), arrowsize=dp(16))
@@ -2195,9 +2360,9 @@ class RefreshGui(tk.Tk):
                   padding=[('selected', (dp(12), dp(6))), ('!selected', (dp(12), dp(6)))])
         style.configure("Accent.TButton", background="#2563eb", foreground="white")
         style.map("Accent.TButton", background=[("disabled", "#cbd5e1"), ("active", "#1d4ed8")])
-        self.table_rowheight = self.ui_font.metrics("linespace") + dp(12)
+        self.table_rowheight = self.ui_font.metrics("linespace") + dp(8)
         style.configure("Treeview", font=self.ui_font, rowheight=self.table_rowheight, background="white", fieldbackground="white")
-        style.configure("Treeview.Heading", font=self.heading_font, padding=(dp(8), dp(7)))
+        style.configure("Treeview.Heading", font=self.heading_font, padding=(dp(8), dp(5)))
         self._build_checkbox_style(style)
         style.configure("Horizontal.TProgressbar", background="#2563eb", troughcolor="#e2e8f0", bordercolor="#e2e8f0", lightcolor="#2563eb", darkcolor="#2563eb")
         style.configure("TLabelframe", background="#f3f5f8")
@@ -2205,7 +2370,7 @@ class RefreshGui(tk.Tk):
         self.configure(bg="#f3f5f8")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
-        self.header_frame = header = ttk.Frame(self, padding=(dp(24), dp(16), dp(24), dp(12)))
+        self.header_frame = header = ttk.Frame(self, padding=(dp(18), dp(8), dp(18), dp(6)))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text=t('app.header'), style="Title.TLabel").grid(row=0, column=0, sticky="w")
@@ -2214,53 +2379,48 @@ class RefreshGui(tk.Tk):
         ttk.Label(byline, text=t('app.byline'), style='Muted.TLabel').pack(side='left')
         self.version_button = ttk.Button(byline, text=f'v{APP_VERSION}', padding=(dp(6), 0),
                                          command=lambda: webbrowser.open(release_url(APP_VERSION)), cursor='hand2')
-        self.version_button.pack(side='left', padx=(dp(10), 0))
+        self.version_button.pack(side='left', padx=(dp(8), 0))
         self.version_hint = ThemeHint(self.version_button, lambda: t('app.release_history') if '-rc' in APP_VERSION else t('app.release_notes_hint'))
         ttk.Label(header, textvariable=self.status_label, font=("Segoe UI", 12, "bold"), style='Status.TLabel').grid(row=0, column=1, sticky="e")
         header_actions = ttk.Frame(header)
-        header_actions.grid(row=1,column=1,sticky='e')
-        self.coffee_image = coffee_icon(self, dp(20))
+        header_actions.grid(row=1, column=1, sticky='e')
+        self.coffee_image = coffee_icon(self, dp(19))
         self.coffee_button = ttk.Button(header_actions, text=t('app.buy_coffee'), image=self.coffee_image or '', compound='left',
-            style='Coffee.TButton', padding=(dp(5), dp(6), dp(12), dp(6)),
+            style='Coffee.TButton', padding=(dp(5), dp(5), dp(11), dp(5)),
             command=lambda: webbrowser.open('https://ko-fi.com/bluenatto'), cursor='hand2', takefocus=True)
-        self.coffee_button.pack(side='left', padx=(0, dp(8)))
+        self.coffee_button.pack(side='left', padx=(0, dp(6)))
         # Shown only when GitHub has a newer release; a click asks before opening its page.
-        self.update_image = update_icon(self, dp(20))
-        self.update_button = ttk.Button(header_actions, style='Update.Accent.TButton', padding=(dp(10), dp(6), dp(14), dp(6)),
+        self.update_image = update_icon(self, dp(19))
+        self.update_button = ttk.Button(header_actions, style='Update.Accent.TButton', padding=(dp(10), dp(5), dp(12), dp(5)),
                                         image=self.update_image or '', compound='left',
                                         command=self._show_update_dialog, cursor='hand2', takefocus=True)
         self.update_hint = ThemeHint(self.update_button, lambda: t('update.button_hint',
             version=self._update_result.latest if self._update_result else ''))
         # Shown only while a session runs, to return to the compact tracker after expanding.
-        self.compact_button = ttk.Button(header_actions, text=t('tracker.compact_action'), padding=(dp(10), dp(6)),
+        self.compact_button = ttk.Button(header_actions, text=t('tracker.compact_action'), padding=(dp(10), dp(5)),
                                          command=self._enter_compact, cursor='hand2')
         ThemeHint(self.compact_button, lambda: t('tracker.compact_hint'))
         self.star_button = ttk.Button(header_actions, text=t('app.star'), compound='left',
-                                      style='HeaderLink.TButton', width=0, padding=(dp(8), dp(6), dp(10), dp(6)),
+                                      style='HeaderLink.TButton', width=0, padding=(dp(8), dp(5), dp(10), dp(5)),
                                       cursor='hand2', takefocus=True,
                                       command=lambda: webbrowser.open(REPOSITORY))
         self.star_button.pack(side='left', padx=(0, dp(6)))
         self.star_hint = ThemeHint(self.star_button, lambda: t('app.star_hint'))
-        self.follow_button = ttk.Button(header_actions, text=t('app.follow'), compound='left',
-                                        style='HeaderLink.TButton', width=0, padding=(dp(8), dp(6), dp(10), dp(6)),
-                                        cursor='hand2', takefocus=True,
-                                        command=lambda: webbrowser.open(PROFILE))
-        self.follow_button.pack(side='left', padx=(0, dp(6)))
-        self.follow_hint = ThemeHint(self.follow_button, lambda: t('app.follow_hint'))
-        self.bug_image = bug_icon(self, dp(24))
+        self.bug_image = bug_icon(self, dp(22))
         self.bug_button = ttk.Button(header_actions, image=self.bug_image or '',
                                      text='' if self.bug_image else t('app.bug'),
-                                     padding=dp(6), cursor='hand2',
+                                     padding=dp(5), cursor='hand2',
                                      command=lambda: webbrowser.open(bug_report_url(APP_VERSION, self.control_mode.get())))
         self.bug_button.pack(side='left', padx=(0, dp(6)))
         self.bug_hint = ThemeHint(self.bug_button, lambda: t('app.bug_report_hint'))
-        self.about_image = avatar_icon(self, ASSET_DIR, dp(28))
-        self.about_button = ttk.Button(header_actions, image=self.about_image, text='' if self.about_image else t('about.credits'), command=self._show_about, padding=dp(6), cursor='hand2', takefocus=True)
-        self.about_button.pack(side='left',padx=(0,dp(6)))
+        self.about_image = avatar_icon(self, ASSET_DIR, dp(26))
+        self.about_button = ttk.Button(header_actions, image=self.about_image, text='' if self.about_image else t('about.credits'),
+                                       command=self._show_about, padding=dp(5), cursor='hand2', takefocus=True)
+        self.about_button.pack(side='left', padx=(0, dp(6)))
         self.about_hint = ThemeHint(self.about_button, lambda: t('about.title'))
         # Language: a short code by the theme toggle; the menu lists each language in its own name.
         self.language_button = ttk.Button(header_actions, text=f'🌐 {language_code(current_locale())}',
-                                          command=self._show_language_menu, width=0, padding=(dp(10), dp(8)),
+                                          command=self._show_language_menu, width=0, padding=(dp(9), dp(6)),
                                           cursor='hand2', takefocus=True)
         self.language_button.pack(side='left', padx=(0, dp(6)))
         self.language_hint = ThemeHint(self.language_button, lambda: t('settings.language'))
@@ -2272,7 +2432,7 @@ class RefreshGui(tk.Tk):
         self.theme_button = ttk.Button(
             header_actions,
             command=self._cycle_theme_mode,
-            padding=dp(6),
+            padding=dp(5),
             cursor='hand2',
             takefocus=True,
         )
@@ -2280,28 +2440,28 @@ class RefreshGui(tk.Tk):
         self.theme_button.bind('<KP_Enter>', lambda _event: (self.theme_button.invoke(), 'break')[1])
         self.theme_button.pack(side='left')
         self.theme_hint = ThemeHint(self.theme_button, self._theme_hint_text)
-        self.body_frame = body = ttk.Frame(self, padding=(dp(24), 0, dp(24), dp(20)))
+        self.body_frame = body = ttk.Frame(self, padding=(dp(18), 0, dp(18), dp(12)))
         body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
         # The sidebar is one solid rounded card (Scenery draws its outline):
         # content inside it uses the plain panel colour, so scrolling has no
         # background slices to re-cut and cannot tear.
-        self.sidebar_card = sidebar = ttk.Frame(body, padding=(dp(14), dp(12), dp(6), dp(14)))
-        sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, dp(20)))
+        self.sidebar_card = sidebar = ttk.Frame(body, padding=(dp(12), dp(10), dp(6), dp(10)))
+        sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, dp(14)))
         sidebar.rowconfigure(0, weight=1)
         self.settings_canvas = settings_canvas = tk.Canvas(sidebar, width=dp(370), bg="#f3f5f8", highlightthickness=0)
         settings_canvas.grid(row=0, column=0, sticky="ns")
         self.settings_scroll = settings_scroll = ttk.Scrollbar(sidebar, command=settings_canvas.yview)
         settings_canvas.configure(yscrollcommand=settings_scroll.set)
-        action_dock = ttk.Frame(sidebar, padding=(0, dp(10), dp(10), 0))
+        action_dock = ttk.Frame(sidebar, padding=(0, dp(8), dp(8), 0))
         action_dock.grid(row=1, column=0, columnspan=2, sticky="ew")
-        action_dock.columnconfigure((0, 1), weight=1, uniform="actions")
-        self.settings_controls = controls = ttk.Frame(settings_canvas, padding=(0, 0, dp(10), 0))
+        self.settings_controls = controls = ttk.Frame(settings_canvas, padding=(0, 0, dp(8), 0))
         self.settings_controls_window = controls_window = settings_canvas.create_window((0, 0), window=controls, anchor="nw")
         controls.bind("<Configure>", self._update_settings_scroll)
         def resize_settings(event):
             settings_canvas.itemconfigure(controls_window, width=event.width)
+            self._sync_connection_bar_wrap(event.width - dp(8))
             self._update_settings_scroll()
         # Tk applies a window item's forced width only when the canvas redraws
         # the area under it; after the controls grow, nothing did, so they kept
@@ -2313,26 +2473,70 @@ class RefreshGui(tk.Tk):
         controls.columnconfigure(0, weight=1)
         self.settings_widgets = []
         self.settings_widgets.append(self.language_button)  # built in the header above
-        ttk.Label(controls, text=t('settings.session_heading'), style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, dp(8)))
-        self.target_label = ttk.Label(controls, text=t('connection.adb_target'))
-        self.target_label.grid(row=1, column=0, sticky="w")
-        device_row = ttk.Frame(controls)
-        device_row.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+
+        # Compact target summary bar ("Background · Epic Seven (Steam)   [Change]").
+        self.connection_bar = tk.Frame(controls, borderwidth=0, highlightthickness=dp(1), padx=dp(10), pady=dp(6))
+        self.connection_bar.grid(row=0, column=0, sticky="ew", pady=(0, dp(10)))
+        self.connection_bar.columnconfigure(0, weight=1)
+        self.connection_summary_label = tk.Label(
+            self.connection_bar, textvariable=self.connection_summary, font=self.heading_font,
+            anchor='w', justify='left', wraplength=dp(245), borderwidth=0, highlightthickness=0, cursor='hand2',
+        )
+        self.connection_summary_label.grid(row=0, column=0, sticky='ew')
+        self.connection_summary_label.bind('<Button-1>', lambda _event: None if self.change_target_button.instate(['disabled'])
+                                           else self._toggle_connection_panel())
+        self.change_target_button = ttk.Button(
+            self.connection_bar, text=t('connection.change'), command=self._toggle_connection_panel,
+            width=0, padding=(dp(10), dp(3)), cursor='hand2',
+        )
+        self.change_target_button.grid(row=0, column=1, padx=(dp(8), 0))
+        self.connection_bar.bind('<Configure>', lambda e: self._sync_connection_bar_wrap(e.width))
+        ThemeHint(self.change_target_button, lambda: t('connection.change_hint'))
+        self.settings_widgets.append(self.change_target_button)
+
+        # Collapsible mode & target picker: opens when [Change] is clicked or no valid target is selected.
+        self.connection_panel = connection_panel = ttk.Frame(controls)
+        connection_panel.grid(row=1, column=0, sticky='ew', pady=(0, dp(10)))
+        connection_panel.columnconfigure(0, weight=1)
+        ttk.Label(connection_panel, text=t('mode.heading'), style='Section.TLabel').grid(row=0, column=0, sticky='w')
+        self.mode_label = tk.StringVar(value=mode_label(self.control_mode.get()))
+        self.control_mode.trace_add('write', lambda *_: (self.mode_label.set(mode_label(self.control_mode.get())),
+                                                         self._update_connection_summary()))
+        self.mode_box = ttk.Combobox(connection_panel, textvariable=self.mode_label,
+            values=[mode_label(mode) for mode in CONTROL_MODES], state='readonly', font=self.ui_font)
+        self.mode_box.bind('<<ComboboxSelected>>', self._select_control_mode)
+        cards = ttk.Frame(connection_panel)
+        cards.grid(row=1, column=0, sticky='ew', pady=(dp(4), dp(8)))
+        self.mode_cards = {}
+        for column, mode in enumerate(CONTROL_MODES):
+            cards.columnconfigure(column, weight=1, uniform='modes')
+            note = MODE_CARD_NOTES.get(mode)
+            card = ttk.Radiobutton(cards, text=f'{mode_title(mode)}\n{t(note) if note else ""}'.rstrip(),
+                                   value=mode_label(mode),
+                                   variable=self.mode_label, command=self._select_control_mode,
+                                   style='Tile.TRadiobutton', cursor='hand2')
+            card.grid(row=0, column=column, sticky='nsew', padx=(0 if column == 0 else dp(6), 0))
+            ThemeHint(card, lambda mode=mode: mode_label(mode))
+            self.mode_cards[mode] = card
+        self.target_label = ttk.Label(connection_panel, text=t('connection.adb_target'))
+        self.target_label.grid(row=2, column=0, sticky="w")
+        device_row = ttk.Frame(connection_panel)
+        device_row.grid(row=3, column=0, sticky="ew", pady=(dp(4), 0))
         device_row.columnconfigure(0, weight=1)
-        self.device_box = ttk.Combobox(device_row, textvariable=self.device, width=19, font=self.ui_font)
+        self.device_box = ttk.Combobox(device_row, textvariable=self.device, width=18, font=self.ui_font)
         self.device_box.grid(row=0, column=0, sticky="ew")
         self.device_box.bind('<<ComboboxSelected>>', self._select_mouse_window)
         self.device_button = ttk.Button(device_row, text=t('connection.scan'), width=7, command=self.refresh_devices)
         self.device_button.grid(row=0, column=1, padx=(dp(12), 0))
-        self.settings_widgets.extend([self.device_box, self.device_button])
-        ttk.Label(controls, textvariable=self.device_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=3, column=0, sticky="w", pady=(dp(4), dp(10)))
-        # Everyday settings stay visible: budget, stop key and what to buy.
-        # Timing and calibration live under Advanced with a reset to the
-        # recommended values, so a stray edit is easy to undo. Every change
-        # saves itself shortly after the last edit (see _schedule_autosave).
-        self.buy_icons = currency_icons(self, ASSET_DIR, dp(30))
+        ttk.Label(connection_panel, textvariable=self.device_notice, style="Muted.TLabel",
+                  wraplength=dp(336)).grid(row=4, column=0, sticky="w", pady=(dp(4), 0))
+        self.settings_widgets.extend([self.mode_box, *self.mode_cards.values(), self.device_box, self.device_button])
+        connection_panel.grid_remove()
+
+        # Everyday settings stay visible: budget, what to buy, stop key, and Start/Stop.
+        self.buy_icons = currency_icons(self, ASSET_DIR, dp(28))
         amounts = ttk.Frame(controls)
-        amounts.grid(row=4, column=0, sticky='ew', pady=(0, dp(10)))
+        amounts.grid(row=2, column=0, sticky='ew', pady=(0, dp(10)))
         for column in (0, 1):
             amounts.columnconfigure(column, weight=1, uniform='amounts')
         ttk.Label(amounts, text=t('budget.skystone_budget'), image=self.buy_icons.get('spent', ''), compound='left',
@@ -2341,8 +2545,6 @@ class RefreshGui(tk.Tk):
                                               validate='key', validatecommand=(self.register(whole_number_up_to(MAX_BUDGET)), '%P'))
         entry.grid(row=1, column=0, sticky='ew', pady=(dp(4), 0))
         self.settings_widgets.append(entry)
-        # The round coin fills its icon tile, so it gets a small gap of its own
-        # before the text (the narrow Skystone gem has that space built in).
         gold_heading = ttk.Frame(amounts)
         gold_heading.grid(row=0, column=1, sticky='w', padx=(dp(10), 0))
         if self.buy_icons.get('gold'):
@@ -2352,7 +2554,6 @@ class RefreshGui(tk.Tk):
                                         validate='key', validatecommand=(self.register(whole_number_up_to(MAX_GOLD_CAP)), '%P'))
         self.gold_cap_entry.grid(row=1, column=1, sticky='ew', padx=(dp(10), 0), pady=(dp(4), 0))
         ThemeHint(self.gold_cap_entry, lambda: t('budget.gold_limit_hint'))
-        # Grey "No limit" inside the empty box; the box itself stays empty.
         self.gold_placeholder = ttk.Label(self.gold_cap_entry, text=t('budget.gold_no_limit'),
                                           style='Placeholder.TLabel', cursor='xterm')
         self.gold_placeholder.bind('<Button-1>', lambda _event: None if self.gold_cap_entry.instate(['disabled'])
@@ -2364,10 +2565,11 @@ class RefreshGui(tk.Tk):
         self._update_gold_placeholder()
         self.settings_widgets.extend([self.gold_cap_entry, self.gold_placeholder])
         self.budget_summary = tk.StringVar()
-        ttk.Label(amounts, textvariable=self.budget_summary, style='Muted.TLabel', wraplength=dp(350)).grid(
-            row=2, column=0, columnspan=2, sticky='w', pady=(dp(6), 0))
+        ttk.Label(amounts, textvariable=self.budget_summary, style='Muted.TLabel', wraplength=dp(338)).grid(
+            row=2, column=0, columnspan=2, sticky='w', pady=(dp(5), 0))
+
         buys = ttk.Frame(controls)
-        buys.grid(row=5, column=0, sticky='ew', pady=(0, dp(10)))
+        buys.grid(row=3, column=0, sticky='ew', pady=(0, dp(10)))
         ttk.Label(buys, text=t('item.buy'), style='Section.TLabel').grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, dp(4)))
         tiles = (('covenant_check', t('item.covenant'), t('item.covenant_gold_short'), 'covenant', self.buy_covenant,
                   t('item.covenant_gold_hint')),
@@ -2383,92 +2585,33 @@ class RefreshGui(tk.Tk):
             ThemeHint(tile, lambda hint=hint: hint)
             setattr(self, name, tile)
         self.settings_widgets.extend([self.covenant_check, self.mystic_check, self.friendship_check])
+
         stop_row = ttk.Frame(controls)
-        stop_row.grid(row=6, column=0, sticky='ew', pady=(0, dp(4)))
-        stop_row.columnconfigure(1, weight=1)
+        stop_row.grid(row=4, column=0, sticky='ew', pady=(0, dp(4)))
+        stop_row.columnconfigure(2, weight=1)
+        ttk.Label(stop_row, text=t('settings.stop_key_label'), style='Section.TLabel').grid(row=0, column=0, sticky='w', padx=(0, dp(8)))
         self.stop_key_entry = ttk.Entry(stop_row, textvariable=self.stop_key, font=self.heading_font, width=4,
                                         justify='center', style='Keycap.TEntry', cursor='hand2')
         self.stop_key_entry.state(['readonly'])
         self.stop_key_entry.bind('<KeyPress>', self._capture_stop_key)
-        self.stop_key_entry.grid(row=0, column=0, sticky='w')
+        self.stop_key_entry.grid(row=0, column=1, sticky='w')
+        ThemeHint(self.stop_key_entry, lambda: t('settings.stop_key_choices'))
         ttk.Label(stop_row, text=t('settings.stop_key_hint'), style='Muted.TLabel',
-                  wraplength=dp(280)).grid(row=0, column=1, sticky='w', padx=(dp(10), 0))
+                  wraplength=dp(185)).grid(row=0, column=2, sticky='w', padx=(dp(8), 0))
         self.settings_widgets.append(self.stop_key_entry)
-        self.details_button = ttk.Button(controls, text=t('settings.advanced_collapsed'), command=self._toggle_settings_details)
-        self.details_button.grid(row=8, column=0, sticky='ew', pady=(dp(10), dp(12)))
+
+        # Preferences & advanced: details_button stays unlocked during a session so sound,
+        # compact tracker and plain background preferences remain reachable mid-run.
+        self.details_button = ttk.Button(controls, text=t('settings.advanced_collapsed'),
+                                         command=self._toggle_settings_details, cursor='hand2')
+        self.details_button.grid(row=5, column=0, sticky='ew', pady=(dp(8), dp(4)))
         self.settings_details = advanced = ttk.Frame(controls)
-        self.settings_details.grid(row=9, column=0, sticky='ew', pady=(dp(6), 0))
+        self.settings_details.grid(row=6, column=0, sticky='ew', pady=(dp(6), dp(4)))
         self.settings_details.columnconfigure(0, weight=1)
-        ttk.Label(advanced, text=t('settings.timing_recommendation'),
-                  style='Muted.TLabel', wraplength=dp(350)).grid(row=0, column=0, sticky='w', pady=(0, dp(6)))
-        delay_row = ttk.Frame(advanced)
-        delay_row.grid(row=1, column=0, sticky='ew', pady=(0, dp(6)))
-        ttk.Label(delay_row, text=t('settings.tap_delay')).grid(row=0, column=0, sticky='w')
-        entry = ttk.Entry(delay_row, textvariable=self.tap_sleep, font=self.ui_font, width=10)
-        entry.grid(row=1, column=0, sticky='w', pady=(dp(3), 0))
-        self.settings_widgets.append(entry)
-        self.delay_hint = ThemeHint(entry, lambda: t('settings.delay_range_hint',
-            minimum=localized_number(MIN_TAP_DELAY, '.2f'),
-            floor=localized_number(MIN_TAP_DELAY, '.2f')))
-        self.random_check = ttk.Checkbutton(advanced, text=t('settings.randomize_taps'), variable=self.random_offset, style="Large.TCheckbutton")
-        self.random_check.configure(command=self._update_tap_jitter)
-        self.random_check.grid(row=2, column=0, sticky="w")
-        timing = ttk.Frame(advanced)
-        timing.grid(row=3, column=0, sticky='ew', pady=(0, dp(5)))
-        timing.columnconfigure(0, weight=1)
-        ttk.Label(timing, textvariable=self.tap_jitter_text).grid(row=0, column=0, sticky='w')
-        self.tap_jitter_slider = ttk.Scale(timing, from_=0, to=0.1, variable=self.tap_jitter, command=self._update_tap_jitter,
-                                          style='TapTiming.Horizontal.TScale')
-        self.tap_jitter_slider.grid(row=1, column=0, sticky='ew', pady=(dp(2), 0))
-        self.tap_jitter_slider.bind('<Left>', lambda _event: self._step_tap_jitter(-0.01))
-        self.tap_jitter_slider.bind('<Right>', lambda _event: self._step_tap_jitter(0.01))
-        self.settings_widgets.append(self.tap_jitter_slider)
-        self.tap_timing_hint = ttk.Label(timing, text=t('settings.tap_variation_hint'), style="Muted.TLabel", wraplength=dp(350))
-        self.tap_timing_hint.grid(row=2, column=0, sticky='w')
-        self.debug_check = ttk.Checkbutton(advanced, text=t('settings.calibration'), variable=self.debug_mode, style="Large.TCheckbutton")
-        self.debug_check.grid(row=4, column=0, sticky="w")
-        ttk.Label(advanced, text=t('settings.calibration_hint'), style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, sticky="w", pady=(0, dp(6)))
-        self.reset_timing_button = ttk.Button(advanced, text=t('settings.reset_timing'), command=self._reset_recommended_timing)
-        self.reset_timing_button.grid(row=6, column=0, sticky='w', pady=(0, dp(8)))
-        self.import_settings_button = ttk.Button(advanced, text=t('import_settings.open'),
-                                                 command=self._import_older_settings)
-        self.import_settings_button.grid(row=7, column=0, sticky='w', pady=(0, dp(8)))
-        # Not a session setting: it only changes how the window is drawn, so it stays usable during a run.
-        self.plain_background_check = ttk.Checkbutton(advanced, text=t('settings.plain_background'),
-                                                      variable=self.plain_background, style="Large.TCheckbutton",
-                                                      command=self._change_plain_background)
-        self.plain_background_check.grid(row=8, column=0, sticky="w")
-        ttk.Label(advanced, text=t('settings.plain_background_hint'), style="Muted.TLabel",
-                  wraplength=dp(350)).grid(row=9, column=0, sticky="w", pady=(0, dp(8)))
-        pause_row = ttk.Frame(advanced)
-        pause_row.grid(row=10, column=0, sticky='ew', pady=(0, dp(8)))
-        self.pause_limit_label = ttk.Label(pause_row, text=t('settings.pause_limit'))
-        self.pause_limit_label.pack(side='left')
-        self.pause_limit_spin = ttk.Spinbox(
-            pause_row, from_=MIN_PAUSE_LIMIT, to=MAX_PAUSE_LIMIT, increment=1, width=4,
-            textvariable=self.pause_limit, font=self.ui_font, justify='center',
-            validate='key', validatecommand=(self.register(validate_pause_limit_key), '%P'),
-            command=self._commit_pause_limit,
-        )
-        self.pause_limit_spin.pack(side='left', padx=(dp(8), 0))
-        self.pause_limit_spin.bind('<FocusOut>', lambda _event: self._commit_pause_limit(), add='+')
-        self.pause_limit_spin.bind('<Return>', lambda _event: self._commit_pause_limit(), add='+')
-        self.pause_limit_spin.bind('<KP_Enter>', lambda _event: self._commit_pause_limit(), add='+')
-        self.pause_limit_hint = ThemeHint(self.pause_limit_spin, lambda: t('settings.pause_limit_hint'))
-        ThemeHint(self.pause_limit_label, lambda: t('settings.pause_limit_hint'))
-        self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
-                                      self.import_settings_button, self.pause_limit_spin])
-        # Settings save themselves, so the dock holds only Start and Stop.
-        action_dock.columnconfigure(0, weight=3, uniform='')
-        action_dock.columnconfigure(1, weight=2, uniform='')
-        self.start_button = ttk.Button(action_dock, text=t('session.start'), style="Start.Accent.TButton", command=self.start_refresh, cursor='hand2')
-        self.start_button.grid(row=0, column=0, sticky="ew", padx=(0, dp(4)))
-        self.stop_button = ttk.Button(action_dock, text=t('session.stop'), style='Stop.TButton', command=self.stop_refresh, state=tk.DISABLED)
-        self.stop_button.grid(row=0, column=1, sticky="nsew", padx=(dp(4), 0))
-        # Sound and tracker preferences: a 2 x 2 grid of toggle pills in the
-        # same card style as Buy. Each pill is independent of the others.
-        extras = ttk.Frame(action_dock)
-        extras.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(dp(10), 0))
+        ttk.Label(advanced, text=t('settings.preferences_heading'), style='Section.TLabel').grid(
+            row=0, column=0, sticky='w', pady=(0, dp(4)))
+        extras = ttk.Frame(advanced)
+        extras.grid(row=1, column=0, sticky='ew', pady=(0, dp(6)))
         extras.columnconfigure((0, 1), weight=1, uniform='extras')
         pills = (('sound_button', t('settings.session_sound'), self.sound_enabled, self._save_sound_preference, 0, 0,
                   t('settings.session_sound_hint')),
@@ -2485,11 +2628,86 @@ class RefreshGui(tk.Tk):
                       pady=(0 if row == 0 else dp(6), 0))
             ThemeHint(pill, lambda hint=hint: hint)
             setattr(self, name, pill)
-        ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel", wraplength=dp(350)).grid(row=5, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
-        estimate = ttk.LabelFrame(self.settings_details, text=t('budget.estimate'), padding=dp(8))
-        estimate.grid(row=11, column=0, sticky="ew")  # below Import, Plain background and Pause limit
-        ttk.Label(estimate, textvariable=self.ev, wraplength=dp(320), justify=tk.LEFT).grid(sticky="w")
-        ttk.Label(estimate, text=t('budget.estimate_hint'), style="Muted.TLabel", wraplength=dp(320)).grid(sticky="w", pady=(dp(8), 0))
+        self.plain_background_check = ttk.Checkbutton(advanced, text=t('settings.plain_background'),
+                                                      variable=self.plain_background, style="Large.TCheckbutton",
+                                                      command=self._change_plain_background)
+        self.plain_background_check.grid(row=2, column=0, sticky="w", pady=(0, dp(8)))
+        ThemeHint(self.plain_background_check, lambda: t('settings.plain_background_hint'))
+
+        ttk.Separator(advanced, orient=tk.HORIZONTAL, style='Subtle.TSeparator').grid(
+            row=3, column=0, sticky='ew', pady=(0, dp(8)))
+        ttk.Label(advanced, text=t('settings.timing_heading'), style='Section.TLabel').grid(
+            row=4, column=0, sticky='w', pady=(0, dp(4)))
+        delay_pause_row = ttk.Frame(advanced)
+        delay_pause_row.grid(row=5, column=0, sticky='ew', pady=(0, dp(6)))
+        delay_pause_row.columnconfigure((0, 1), weight=1)
+        delay_col = ttk.Frame(delay_pause_row)
+        delay_col.grid(row=0, column=0, sticky='w')
+        ttk.Label(delay_col, text=t('settings.tap_delay')).grid(row=0, column=0, sticky='w')
+        entry = ttk.Entry(delay_col, textvariable=self.tap_sleep, font=self.ui_font, width=8)
+        entry.grid(row=1, column=0, sticky='w', pady=(dp(3), 0))
+        self.settings_widgets.append(entry)
+        self.delay_hint = ThemeHint(entry, lambda: t('settings.delay_range_hint',
+            minimum=localized_number(MIN_TAP_DELAY, '.2f'),
+            floor=localized_number(MIN_TAP_DELAY, '.2f')))
+        pause_col = ttk.Frame(delay_pause_row)
+        pause_col.grid(row=0, column=1, sticky='w', padx=(dp(10), 0))
+        self.pause_limit_label = ttk.Label(pause_col, text=t('settings.pause_limit'))
+        self.pause_limit_label.grid(row=0, column=0, sticky='w')
+        self.pause_limit_spin = ttk.Spinbox(
+            pause_col, from_=MIN_PAUSE_LIMIT, to=MAX_PAUSE_LIMIT, increment=1, width=5,
+            textvariable=self.pause_limit, font=self.ui_font, justify='center',
+            validate='key', validatecommand=(self.register(validate_pause_limit_key), '%P'),
+            command=self._commit_pause_limit,
+        )
+        self.pause_limit_spin.grid(row=1, column=0, sticky='w', pady=(dp(3), 0))
+        self.pause_limit_spin.bind('<FocusOut>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_spin.bind('<Return>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_spin.bind('<KP_Enter>', lambda _event: self._commit_pause_limit(), add='+')
+        self.pause_limit_hint = ThemeHint(self.pause_limit_spin, lambda: t('settings.pause_limit_hint'))
+        ThemeHint(self.pause_limit_label, lambda: t('settings.pause_limit_hint'))
+        self.random_check = ttk.Checkbutton(advanced, text=t('settings.randomize_taps'),
+                                            variable=self.random_offset, style="Large.TCheckbutton")
+        self.random_check.configure(command=self._update_tap_jitter)
+        self.random_check.grid(row=6, column=0, sticky="w")
+        timing = ttk.Frame(advanced)
+        timing.grid(row=7, column=0, sticky='ew', pady=(0, dp(6)))
+        timing.columnconfigure(0, weight=1)
+        ttk.Label(timing, textvariable=self.tap_jitter_text).grid(row=0, column=0, sticky='w')
+        self.tap_jitter_slider = ttk.Scale(timing, from_=0, to=0.1, variable=self.tap_jitter, command=self._update_tap_jitter,
+                                          style='TapTiming.Horizontal.TScale')
+        self.tap_jitter_slider.grid(row=1, column=0, sticky='ew', pady=(dp(2), 0))
+        self.tap_jitter_slider.bind('<Left>', lambda _event: self._step_tap_jitter(-0.01))
+        self.tap_jitter_slider.bind('<Right>', lambda _event: self._step_tap_jitter(0.01))
+        self.settings_widgets.append(self.tap_jitter_slider)
+        self.tap_timing_hint = ttk.Label(timing, text=t('settings.tap_variation_hint'), style="Muted.TLabel", wraplength=dp(336))
+        self.tap_timing_hint.grid(row=2, column=0, sticky='w')
+        self.debug_check = ttk.Checkbutton(advanced, text=t('settings.calibration'),
+                                           variable=self.debug_mode, style="Large.TCheckbutton")
+        self.debug_check.grid(row=8, column=0, sticky="w", pady=(0, dp(6)))
+        ThemeHint(self.debug_check, lambda: t('settings.calibration_hint'))
+        self.reset_timing_button = ttk.Button(advanced, text=t('settings.reset_timing'), command=self._reset_recommended_timing)
+        self.reset_timing_button.grid(row=9, column=0, sticky='w', pady=(0, dp(6)))
+        ThemeHint(self.reset_timing_button, lambda: t('settings.timing_recommendation'))
+        self.import_settings_button = ttk.Button(advanced, text=t('import_settings.open'),
+                                                 command=self._import_older_settings)
+        self.import_settings_button.grid(row=10, column=0, sticky='w')
+        self.settings_widgets.extend([self.random_check, self.debug_check, self.reset_timing_button,
+                                      self.import_settings_button, self.pause_limit_spin])
+        self.settings_details.grid_remove()
+
+        # Docked bottom bar: purely Start Refresh, Stop Session, and the subtle autosave status line.
+        action_dock.columnconfigure(0, weight=3, uniform='')
+        action_dock.columnconfigure(1, weight=2, uniform='')
+        self.start_button = ttk.Button(action_dock, text=t('session.start'), style="Start.Accent.TButton",
+                                       command=self.start_refresh, cursor='hand2')
+        self.start_button.grid(row=0, column=0, sticky="ew", padx=(0, dp(4)))
+        self.stop_button = ttk.Button(action_dock, text=t('session.stop'), style='Stop.TButton',
+                                      command=self.stop_refresh, state=tk.DISABLED)
+        self.stop_button.grid(row=0, column=1, sticky="nsew", padx=(dp(4), 0))
+        ttk.Label(action_dock, textvariable=self.setting_notice, style="Muted.TLabel",
+                  wraplength=dp(338)).grid(row=1, column=0, columnspan=2, sticky="w", pady=(dp(4), 0))
+
         self.budget.trace_add("write", lambda *_: self._update_ev())
         for var in (self.buy_friendship, self.buy_covenant, self.buy_mystic):
             var.trace_add('write', lambda *_: self._update_ev())
@@ -2502,40 +2720,10 @@ class RefreshGui(tk.Tk):
                     self.tap_sleep, self.random_offset, self.tap_jitter, self.control_mode):
             var.trace_add('write', lambda *_: self._schedule_autosave())
         self.pause_limit.trace_add('write', self._on_pause_limit_change)
-        # Insert one compact mode section; existing session fields retain their
-        # order and use the existing scrolling layout on smaller screens.
-        for widget in controls.winfo_children():
-            row = int(widget.grid_info().get('row',0))
-            if row >= 1: widget.grid_configure(row=row+1)
-        mode_panel = ttk.Frame(controls)
-        mode_panel.grid(row=1,column=0,sticky='ew',pady=(0,dp(10)))
-        mode_panel.columnconfigure(0,weight=1)
-        ttk.Label(mode_panel,text=t('mode.heading'),style='Section.TLabel').grid(row=0,column=0,sticky='w')
-        # The cards show who each mode is for; control_mode keeps the plain name.
-        self.mode_label = tk.StringVar(value=mode_label(self.control_mode.get()))
-        self.control_mode.trace_add('write', lambda *_: self.mode_label.set(mode_label(self.control_mode.get())))
-        # mode_box keeps the full labels (and the existing selection code) but
-        # is not shown: one card per mode replaces the drop-down.
-        self.mode_box = ttk.Combobox(mode_panel,textvariable=self.mode_label,
-            values=[mode_label(mode) for mode in CONTROL_MODES],state='readonly',font=self.ui_font)
-        self.mode_box.bind('<<ComboboxSelected>>',self._select_control_mode)
-        cards = ttk.Frame(mode_panel)
-        cards.grid(row=1,column=0,sticky='ew',pady=(dp(4),0))
-        self.mode_cards = {}
-        for column, mode in enumerate(CONTROL_MODES):
-            cards.columnconfigure(column, weight=1, uniform='modes')
-            note = MODE_CARD_NOTES.get(mode)
-            card = ttk.Radiobutton(cards, text=f'{mode_title(mode)}\n{t(note) if note else ""}'.rstrip(),
-                                   value=mode_label(mode),
-                                   variable=self.mode_label, command=self._select_control_mode,
-                                   style='Tile.TRadiobutton', cursor='hand2')
-            card.grid(row=0, column=column, sticky='nsew', padx=(0 if column == 0 else dp(6), 0))
-            ThemeHint(card, lambda mode=mode: mode_label(mode))
-            self.mode_cards[mode] = card
-        self.settings_widgets.extend([self.mode_box, *self.mode_cards.values()])
-        self.settings_details.grid_remove()
         def bind_wheel(widget):
             def scroll_settings(event):
+                if not self.settings_scroll.winfo_ismapped():
+                    return "break"
                 settings_canvas.yview_scroll(-int(event.delta / 120), "units")
                 if hasattr(self, 'scenery'):
                     self.scenery.schedule()
@@ -2545,183 +2733,168 @@ class RefreshGui(tk.Tk):
                 bind_wheel(child)
         bind_wheel(controls)
 
-        # The dashboard is a solid rounded card too, matching the sidebar.
-        self._dashboard_pad = (dp(16), dp(12), dp(16), dp(14))
+        # Right card: pinned contextual alert/detail strip above stable Session | History | Diagnostics tabs.
+        self._dashboard_pad = (dp(14), dp(10), dp(14), dp(10))
         self.right_panel = right = ttk.Frame(body, padding=self._dashboard_pad)
         right.grid(row=0, column=1, sticky="nsew")
         self.scenery_cards = (self.sidebar_card, right)
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(4, weight=1, minsize=self.table_rowheight * 3 + dp(55))
-        right.rowconfigure(6, weight=2, minsize=self.table_rowheight * 3 + dp(55))
-        self.session_title = ttk.Label(right, text=t('session.heading'), font=("Segoe UI", 13, "bold"))
-        self.session_title.grid(row=0, column=0, sticky="w")
+        right.rowconfigure(1, weight=1, minsize=self.table_rowheight * 4 + dp(70))
         self.session_messages = ttk.Frame(right)
-        self.session_messages.grid(row=1, column=0, sticky="ew", pady=(dp(4), dp(12)))
+        self.session_messages.grid(row=0, column=0, sticky="ew", pady=(0, dp(6)))
         self.session_messages.columnconfigure(0, weight=1)
         self.home_ui_banner = tk.Frame(self.session_messages, borderwidth=0, highlightthickness=dp(1))
-        self.home_ui_banner.grid(row=0, column=0, sticky='ew', pady=(0,dp(6)))
+        self.home_ui_banner.grid(row=0, column=0, sticky='ew', pady=(0, dp(6)))
         self.home_ui_banner.columnconfigure(0, weight=1)
         self.home_ui_notice = tk.Label(self.home_ui_banner, textvariable=self.home_ui_hint,
-                                      font=self.heading_font, anchor='w', justify='left',
-                                      wraplength=dp(620), padx=dp(10), pady=dp(6),
-                                      borderwidth=0, highlightthickness=0)
+                                       font=self.heading_font, anchor='w', justify='left',
+                                       wraplength=dp(620), padx=dp(10), pady=dp(6),
+                                       borderwidth=0, highlightthickness=0)
         self.home_ui_notice.grid(row=0, column=0, sticky='ew')
         self.home_ui_action = ttk.Button(self.home_ui_banner, style='BannerAction.TButton', cursor='hand2',
                                          padding=(dp(10), dp(3)), command=self._take_mode_suggestion)
-        # Its own line under the message, so the text keeps the banner's full width.
         self.home_ui_action.grid(row=1, column=0, sticky='w', padx=dp(10), pady=(0, dp(8)))
         self.home_ui_action.grid_remove()
         self.home_ui_dismiss = ttk.Button(self.home_ui_banner, text='×', style='Dismiss.TButton',
-                                        width=2, padding=0,
-                                        cursor='hand2', command=self._dismiss_home_ui_hint)
-        self.home_ui_dismiss.grid(row=0, column=1, sticky='ne', padx=(0,dp(4)), pady=dp(4))
+                                          width=2, padding=0,
+                                          cursor='hand2', command=self._dismiss_home_ui_hint)
+        self.home_ui_dismiss.grid(row=0, column=1, sticky='ne', padx=(0, dp(4)), pady=dp(4))
         ThemeHint(self.home_ui_dismiss, lambda: t('session.dismiss_reminder_hint'))
+        self.home_ui_banner.grid_remove()
         self.status.trace_add('write', self._update_home_ui_hint)
-        self.detail_label = ttk.Label(self.session_messages, textvariable=self.detail, style="Muted.TLabel", wraplength=dp(620))
-        self.detail_label.grid(row=1, column=0, sticky="w")
+        self.pointer_alert_label = ttk.Label(self.session_messages, textvariable=self.pointer_alert,
+                                             style='Alert.TLabel', font=self.heading_font)
+        self.pointer_alert_label.grid(row=1, column=0, sticky='w', pady=(0, dp(4)))
+        self.pointer_alert_label.grid_remove()
+        self.pointer_alert.trace_add('write', self._sync_pointer_alert_visibility)
+        self.detail_label = ttk.Label(self.session_messages, textvariable=self.detail,
+                                      style="Muted.TLabel", wraplength=dp(620))
+        self.detail_label.grid(row=2, column=0, sticky="w")
         # After a run stops with a problem: one click copies everything a helper needs.
         self.report_actions = ttk.Frame(self.session_messages)
-        self.report_actions.grid(row=2, column=0, sticky='w', pady=(dp(6), 0))
-        self.copy_report_button = ttk.Button(self.report_actions, text=t('diagnostics.copy_report'), command=self._copy_report, cursor='hand2')
+        self.report_actions.grid(row=3, column=0, sticky='w', pady=(dp(6), 0))
+        self.copy_report_button = ttk.Button(self.report_actions, text=t('diagnostics.copy_report'),
+                                             command=self._copy_report, cursor='hand2')
         self.copy_report_button.pack(side='left')
         ThemeHint(self.copy_report_button, lambda: t('diagnostics.copy_report_hint'))
-        self.open_failure_button = ttk.Button(self.report_actions, text=t('diagnostics.open_pictures'), command=self._open_failure_folder, cursor='hand2')
+        self.open_failure_button = ttk.Button(self.report_actions, text=t('diagnostics.open_pictures'),
+                                              command=self._open_failure_folder, cursor='hand2')
         ThemeHint(self.open_failure_button, lambda: t('diagnostics.open_pictures_hint'))
         self.report_actions.grid_remove()
         self.status.trace_add('write', lambda *_: self._show_report_actions())
         self.status.trace_add('write', lambda *_: self._relayout_on_critical_change())
-        self.metrics = metrics = ttk.Frame(right)
+
+        self.notebook = notebook = ttk.Notebook(right)
+        notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
+        notebook.grid(row=1, column=0, sticky="nsew")
+        self.session_tab = session_tab = ttk.Frame(notebook, padding=dp(6))
+        self.history_tab = history_tab = ttk.Frame(notebook, padding=dp(6))
+        self.diagnostics_tab = diagnostics_tab = ttk.Frame(notebook, padding=dp(6))
+        tab_labels = (t('session.tab'), t('history.tab'), t('diagnostics.title'))
+        self.tab_spacer = tk.PhotoImage(
+            master=self,
+            width=max(self.ui_font.measure(label) for label in tab_labels),
+            height=self.ui_font.metrics('linespace'),
+        )
+        notebook.add(session_tab, text=tab_labels[0], image=self.tab_spacer, compound='center')
+        notebook.add(history_tab, text=tab_labels[1], image=self.tab_spacer, compound='center')
+        notebook.add(diagnostics_tab, text=tab_labels[2], image=self.tab_spacer, compound='center')
+        self.compact_history = True
+
+        # Tab 1: Session (compact metric strip, slim progress/ETA bar, live Activity feed).
+        session_tab.columnconfigure(0, weight=1)
+        session_tab.rowconfigure(2, weight=1)
+        self.metrics = metrics = ttk.Frame(session_tab)
         metrics.bind("<Configure>", self._schedule_layout)
-        metrics.grid(row=2, column=0, sticky="ew")
+        metrics.grid(row=0, column=0, sticky="ew")
         self.metric_cards = []
         self.metric_captions = []
         self.metric_icons = []
-        self.currency_images = currency_icons(self, ASSET_DIR, dp(34))
+        self.metric_values = []
+        self.currency_images = currency_icons(self, ASSET_DIR, dp(24))
         self.currency_labels = {}
-        for i, (label, var, key) in enumerate(((t('session.elapsed'), self.elapsed, None), (t('session.skystone_spent'), self.spent_display, 'spent'), (t('session.covenant_buys'), self.covenant, 'covenant'), (t('session.mystic_buys'), self.mystic, 'mystic'),(t('session.friendship_buys'),self.friendship,'friendship'))):
+        for i, (label, var, key) in enumerate((
+            (t('session.elapsed'), self.elapsed, None),
+            (t('session.skystone_spent'), self.spent_display, 'spent'),
+            (t('session.covenant_buys'), self.covenant, 'covenant'),
+            (t('session.mystic_buys'), self.mystic, 'mystic'),
+            (t('session.friendship_buys'), self.friendship, 'friendship'),
+        )):
             metrics.columnconfigure(i, weight=1, uniform="metrics")
-            card = ttk.Frame(metrics, padding=dp(10))
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
+            card = ttk.Frame(metrics, padding=(dp(8), dp(5)))
+            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else dp(6), 0))
+            caption = ttk.Label(card, text=label, font=self.heading_font)
+            caption.grid(row=0, column=0, columnspan=2, sticky='w')
+            self.metric_captions.append(caption)
             column = 0
             icon = None
             if key in self.currency_images:
                 icon = ttk.Label(card, image=self.currency_images[key])
-                icon.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0,dp(8)))
+                icon.grid(row=1, column=0, sticky='w', padx=(0, dp(6)), pady=(dp(2), 0))
                 self.currency_labels[key] = icon
                 column = 1
             self.metric_icons.append(icon)
-            caption = ttk.Label(card, text=label, font=self.heading_font)
-            caption.grid(row=0,column=column,sticky='w')
-            self.metric_captions.append(caption)
-            ttk.Label(card, textvariable=var, style="Value.TLabel").grid(row=1,column=column,sticky="w",pady=(dp(3),0))
+            val_label = ttk.Label(card, textvariable=var, style="Value.TLabel")
+            val_label.grid(row=1, column=column, sticky="w", pady=(dp(2), 0))
+            self.metric_values.append(val_label)
             self.metric_cards.append(card)
         if 'friendship' in self.currency_labels:
-            ThemeHint(self.currency_labels['friendship'],lambda:t('item.friendship_points_hint'))
-        self.progress_frame = progress = ttk.Frame(right)
-        progress.grid(row=3, column=0, sticky="ew", pady=(12, 12))
+            ThemeHint(self.currency_labels['friendship'], lambda: t('item.friendship_points_hint'))
+
+        self.progress_frame = progress = ttk.Frame(session_tab)
+        progress.grid(row=1, column=0, sticky="ew", pady=(dp(7), dp(7)))
         progress.columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(progress, maximum=100)
-        self.progress.grid(row=0, column=0, sticky="ew")
-        ttk.Label(progress, textvariable=self.progress_text, style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.progress.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.progress_text_label = ttk.Label(progress, textvariable=self.progress_text, style="Muted.TLabel")
+        self.progress_text_label.grid(row=1, column=0, sticky="w", pady=(dp(4), 0))
         self.remaining_label = ttk.Label(progress, textvariable=self.remaining_display, style='Muted.TLabel')
-        self.remaining_label.grid(row=2, column=0, sticky='w', pady=(dp(3), 0))
-        self.pointer_alert_label = ttk.Label(progress, textvariable=self.pointer_alert, style='Alert.TLabel',
-                                             font=self.heading_font)
-        self.pointer_alert_label.grid(row=3, column=0, sticky='w', pady=(dp(3), 0))
-        self.pointer_alert_label.grid_remove()
-        self.pointer_alert.trace_add('write', lambda *_: self.pointer_alert_label.grid()
-                                     if self.pointer_alert.get() else self.pointer_alert_label.grid_remove())
+        self.remaining_label.grid(row=1, column=1, sticky='e', padx=(dp(12), 0), pady=(dp(4), 0))
         ThemeHint(self.remaining_label, lambda: t('session.remaining_hint'))
-        self.notebook = notebook = ttk.Notebook(right)
-        notebook.bind("<<NotebookTabChanged>>", self._schedule_layout)
-        notebook.grid(row=4, column=0, sticky="nsew")
-        activity_tab = ttk.Frame(notebook, padding=8)
-        diagnostics_tab = ttk.Frame(notebook, padding=8)
-        # Transparent label backing gives both buttons the same measured size.
-        self.tab_spacer = tk.PhotoImage(master=self, width=self.ui_font.measure(t('diagnostics.title')), height=self.ui_font.metrics('linespace'))
-        notebook.add(activity_tab, text=t('diagnostics.activity'), image=self.tab_spacer, compound='center')
-        notebook.add(diagnostics_tab, text=t('diagnostics.title'), image=self.tab_spacer, compound='center')
-        self.history_tab = ttk.Frame(notebook, padding=dp(8))
-        self.history_tab.columnconfigure(0, weight=1)
-        self.history_tab.rowconfigure(1, weight=1)
-        self.compact_history = False
-        activity_tab.columnconfigure(0, weight=1)
-        activity_tab.rowconfigure(0, weight=1)
-        self.activity = ttk.Treeview(activity_tab, columns=("time", "event"), show="headings", height=4, selectmode="none")
+
+        activity_frame = ttk.Frame(session_tab)
+        activity_frame.grid(row=2, column=0, sticky="nsew")
+        activity_frame.columnconfigure(0, weight=1)
+        activity_frame.rowconfigure(0, weight=1)
+        self.activity = ttk.Treeview(activity_frame, columns=("time", "event"), show="headings", height=6, selectmode="none")
         self.activity.heading("time", text=t('diagnostics.time'))
         self.activity.heading("event", text=t('diagnostics.activity_heading'), anchor=tk.W)
         time_width = max(self.ui_font.measure("23:59:59"), self.heading_font.measure(t('diagnostics.time'))) + dp(24)
         self.activity.column("time", width=time_width, minwidth=time_width, stretch=False, anchor="center")
-        self.activity.column("event", width=dp(480), minwidth=dp(240), anchor=tk.W)
+        self.activity.column("event", width=dp(220), minwidth=dp(160), anchor=tk.W)
         self.activity.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(activity_tab, command=self.activity.yview)
+        scroll = ttk.Scrollbar(activity_frame, command=self.activity.yview)
         scroll.grid(row=0, column=1, sticky="ns")
-        self.activity.configure(yscrollcommand=scroll.set)
-        activity_xscroll = ttk.Scrollbar(activity_tab, orient=tk.HORIZONTAL, command=self.activity.xview)
-        activity_xscroll.grid(row=1, column=0, sticky="ew")
-        self.activity.configure(xscrollcommand=activity_xscroll.set)
-        diagnostics_tab.columnconfigure(0, weight=1)
-        diagnostics_tab.rowconfigure(1, weight=1)
-        self.diagnostics_label = ttk.Label(diagnostics_tab,textvariable=self.diagnostics_summary,style="Muted.TLabel",wraplength=dp(600))
-        self.diagnostics_label.grid(row=0, column=0, sticky="w", pady=(0, dp(6)))
-        self.log = tk.Text(diagnostics_tab, wrap=tk.WORD, height=3, bg="#111827", fg="#e5e7eb", font=("Consolas", 11), relief=tk.FLAT, state=tk.DISABLED)
-        self.log.grid(row=1, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(diagnostics_tab, command=self.log.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
-        self.log.configure(yscrollcommand=scroll.set)
-        diagnostics_actions = ttk.Frame(diagnostics_tab)
-        diagnostics_actions.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(6, 0))
-        diagnostics_actions.columnconfigure(0, weight=1)
-        self.trace_check = ttk.Checkbutton(diagnostics_actions, text=t('diagnostics.log_clicks'),
-                                          variable=self.trace_input, command=self._save_trace_preference,
-                                          style='Large.TCheckbutton')
-        self.trace_check.grid(row=0, column=0, columnspan=2, sticky='w')
-        self.settings_widgets.append(self.trace_check)
-        ThemeHint(self.trace_check, lambda: t('diagnostics.log_clicks_hint'))
-        # Tidy checkbox and Test recognition get their own row frame, so their widths never
-        # widen the columns the Log/Open/Copy row shares.
-        tidy_row = ttk.Frame(diagnostics_actions)
-        tidy_row.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(dp(6), 0))
-        tidy_row.columnconfigure(0, weight=1)
-        self.tidy_check = ttk.Checkbutton(tidy_row, text=t('diagnostics.tidy_old',
-                                          days=retention.KEEP_DAYS, count=retention.KEEP_NEWEST),
-                                          variable=self.tidy_diagnostics, command=self._save_tidy_preference,
-                                          style='Large.TCheckbutton')
-        self.tidy_check.grid(row=0, column=0, sticky='w')
-        ThemeHint(self.tidy_check, lambda: t('diagnostics.tidy_old_hint', days=retention.KEEP_DAYS,
-                                             count=retention.KEEP_NEWEST))
-        self.open_logs_button = ttk.Button(diagnostics_actions, text=t('diagnostics.open_logs'), command=self._open_logs_folder)
-        self.open_logs_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
-        ThemeHint(self.open_logs_button, lambda: t('diagnostics.open_logs_hint'))
-        # F9: a no-spend dry run; Background only, since only its engine path blocks every spending click.
-        self.test_recognition_button = ttk.Button(tidy_row, text=t('diagnostics.test_recognition'),
-                                                  command=self._test_recognition)
-        self.test_recognition_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))  # placed by _layout_dashboard
-        self._update_test_recognition_state()  # ADB startup never runs _change_control_mode
-        ThemeHint(self.test_recognition_button,
-                  lambda: t('diagnostics.test_recognition_hint') if self.control_mode.get() == 'Background'
-                  else t('diagnostics.test_recognition_background_only'))
-        self.copy_diagnostics_button = ttk.Button(diagnostics_actions, text=t('diagnostics.copy'), command=self._copy_diagnostics)
-        self.copy_diagnostics_button.grid(row=1, column=2, sticky="e", pady=(dp(6), 0))
-        self.history_header = history_header = ttk.Frame(right)
-        history_header.grid(row=5, column=0, sticky="ew", pady=(16, 6))
+        self.activity_xscroll = ttk.Scrollbar(activity_frame, orient=tk.HORIZONTAL, command=self.activity.xview)
+        self.activity_xscroll.grid(row=1, column=0, sticky="ew")
+        self.activity.configure(yscrollcommand=scroll.set, xscrollcommand=self._update_activity_xscroll)
+
+        # Tab 2: History (dedicated full-height table, never relocated on resize).
+        history_tab.columnconfigure(0, weight=1)
+        history_tab.rowconfigure(1, weight=1)
+        self.history_header = history_header = ttk.Frame(history_tab)
+        history_header.grid(row=0, column=0, sticky="ew", pady=(0, dp(6)))
         history_header.columnconfigure(0, weight=1)
-        ttk.Label(history_header, text=t('history.title'), font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w")
-        self.export_history_button = ttk.Button(history_header, text=t('history.export_excel'), command=self._export_history)
-        self.export_history_button.grid(row=0, column=1, padx=(dp(8), dp(8)))
-        self.delete_history_button = ttk.Button(history_header, text=t('history.delete'), command=self._delete_selected_history)
-        self.delete_history_button.grid(row=0, column=2, padx=(0, dp(8)))
+        self.history_title_label = ttk.Label(history_header, text=t('history.title'), font=("Segoe UI", 13, "bold"))
+        self.history_title_label.grid(row=0, column=0, sticky="w")
+        self.export_history_button = ttk.Button(history_header, text=t('history.export_excel'),
+                                                width=0, padding=(dp(10), dp(5)), command=self._export_history)
+        self.export_history_button.grid(row=0, column=1, padx=(dp(8), dp(6)))
+        self.delete_history_button = ttk.Button(history_header, text=t('history.delete'),
+                                                width=0, padding=(dp(10), dp(5)), command=self._delete_selected_history)
+        self.delete_history_button.grid(row=0, column=2, padx=(0, dp(6)))
         self.delete_history_button.state(['disabled'])
-        self.clear_history_button = ttk.Button(history_header, text=t('history.clear'), command=self._clear_history)
+        self.clear_history_button = ttk.Button(history_header, text=t('history.clear'),
+                                               width=0, padding=(dp(10), dp(5)), command=self._clear_history)
         self.clear_history_button.grid(row=0, column=3)
         self.export_history_hint = ThemeHint(self.export_history_button, lambda: t('history.export_hint'))
         self.delete_history_hint = ThemeHint(self.delete_history_button, lambda: t('history.delete_hint'))
         self.clear_history_hint = ThemeHint(self.clear_history_button, lambda: t('history.clear_hint'))
-        self.history_frame = history_frame = ttk.Frame(right)
-        history_frame.grid(row=6, column=0, sticky="nsew")
+        self.history_frame = history_frame = ttk.Frame(history_tab)
+        history_frame.grid(row=1, column=0, sticky="nsew")
         history_frame.columnconfigure(0, weight=1)
         history_frame.rowconfigure(0, weight=1)
-        self.history = ttk.Treeview(history_frame, columns=("mode", "duration", "skystone", "gold", "cov", "mys", "friend", "started", "control", "outcome"), show="headings", height=6)
+        self.history = ttk.Treeview(history_frame, columns=("mode", "duration", "skystone", "gold", "cov", "mys", "friend", "started", "control", "outcome"), show="headings", height=8)
         self._history_headings = {}
         for key, label, sample in (
             ('mode', t('history.column_mode'), 'Unknown'),
@@ -2735,7 +2908,7 @@ class RefreshGui(tk.Tk):
             self._history_headings[key] = label
             self.history.heading(key, text=label, anchor=tk.W if key in ("mode", "duration") else tk.E,
                                  command=lambda col=key: self._sort_history(col))
-            column_width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(24)
+            column_width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(20)
             self.history.column(key, width=column_width, minwidth=column_width, anchor=tk.W if key in ("mode", "duration") else tk.E, stretch=key != 'mode')
         for key, label, sample in (
             ('started', t('history.column_started'), '2026-10-05 14:30:00'),
@@ -2743,7 +2916,7 @@ class RefreshGui(tk.Tk):
             ('outcome', t('history.column_outcome'), 'Unknown (legacy)'),
         ):
             self._history_headings[key] = label
-            width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(24)
+            width = max(self.heading_font.measure(f'{label} ▼'), self.ui_font.measure(sample)) + dp(20)
             self.history.heading(key, text=label, anchor=tk.W, command=lambda col=key: self._sort_history(col))
             self.history.column(key, width=width, minwidth=width, anchor=tk.W, stretch=False)
         self.history.bind('<<TreeviewSelect>>', self._history_selected)
@@ -2756,10 +2929,130 @@ class RefreshGui(tk.Tk):
         self.history_xscroll = ttk.Scrollbar(history_frame, orient=tk.HORIZONTAL, command=self.history.xview)
         self.history_xscroll.grid(row=1, column=0, sticky="ew")
         self.history.configure(yscrollcommand=yscroll.set, xscrollcommand=self._update_history_xscroll)
-        self.history_label = ttk.Label(right, textvariable=self.history_notice, style="Muted.TLabel", wraplength=dp(650))
-        self.history_label.grid(row=7, column=0, sticky="w", pady=(dp(6), 0))
+        self.history_label = ttk.Label(history_tab, textvariable=self.history_notice, style="Muted.TLabel", wraplength=dp(650))
+        self.history_label.grid(row=2, column=0, sticky="w", pady=(dp(6), 0))
+
+        # Tab 3: Diagnostics (full-height log viewer and test/retention controls).
+        diagnostics_tab.columnconfigure(0, weight=1)
+        diagnostics_tab.rowconfigure(1, weight=1)
+        self.diagnostics_label = ttk.Label(diagnostics_tab, textvariable=self.diagnostics_summary,
+                                           style="Muted.TLabel", wraplength=dp(600))
+        self.diagnostics_label.grid(row=0, column=0, sticky="w", pady=(0, dp(6)))
+        self.log = tk.Text(diagnostics_tab, wrap=tk.WORD, height=6, bg="#111827", fg="#e5e7eb",
+                           font=("Consolas", 11), relief=tk.FLAT, state=tk.DISABLED)
+        self.log.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(diagnostics_tab, command=self.log.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        self.log.configure(yscrollcommand=scroll.set)
+        diagnostics_actions = ttk.Frame(diagnostics_tab)
+        diagnostics_actions.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(dp(6), 0))
+        diagnostics_actions.columnconfigure(0, weight=1)
+        self.trace_check = ttk.Checkbutton(diagnostics_actions, text=t('diagnostics.log_clicks'),
+                                           variable=self.trace_input, command=self._save_trace_preference,
+                                           style='Large.TCheckbutton')
+        self.trace_check.grid(row=0, column=0, columnspan=2, sticky='w')
+        self.settings_widgets.append(self.trace_check)
+        ThemeHint(self.trace_check, lambda: t('diagnostics.log_clicks_hint'))
+        tidy_row = ttk.Frame(diagnostics_actions)
+        tidy_row.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(dp(6), 0))
+        tidy_row.columnconfigure(0, weight=1)
+        self.tidy_check = ttk.Checkbutton(tidy_row, text=t('diagnostics.tidy_old',
+                                          days=retention.KEEP_DAYS, count=retention.KEEP_NEWEST),
+                                          variable=self.tidy_diagnostics, command=self._save_tidy_preference,
+                                          style='Large.TCheckbutton')
+        self.tidy_check.grid(row=0, column=0, sticky='w')
+        ThemeHint(self.tidy_check, lambda: t('diagnostics.tidy_old_hint', days=retention.KEEP_DAYS,
+                                             count=retention.KEEP_NEWEST))
+        self.open_logs_button = ttk.Button(diagnostics_actions, text=t('diagnostics.open_logs'), command=self._open_logs_folder)
+        self.open_logs_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
+        ThemeHint(self.open_logs_button, lambda: t('diagnostics.open_logs_hint'))
+        self.test_recognition_button = ttk.Button(tidy_row, text=t('diagnostics.test_recognition'),
+                                                  command=self._test_recognition)
+        self.test_recognition_button.grid(row=1, column=0, sticky='w', pady=(dp(6), 0))
+        self._update_test_recognition_state()
+        ThemeHint(self.test_recognition_button,
+                  lambda: t('diagnostics.test_recognition_hint') if self.control_mode.get() == 'Background'
+                  else t('diagnostics.test_recognition_background_only'))
+        self.copy_diagnostics_button = ttk.Button(diagnostics_actions, text=t('diagnostics.copy'), command=self._copy_diagnostics)
+        self.copy_diagnostics_button.grid(row=1, column=2, sticky="e", pady=(dp(6), 0))
         right.bind("<Configure>", self._schedule_layout)
         self._event(t('diagnostics.ready'))
+
+    def _sync_connection_bar_wrap(self, bar_width):
+        if not hasattr(self, 'connection_summary_label') or not hasattr(self, 'change_target_button'):
+            return
+        available = int(bar_width) - self.change_target_button.winfo_reqwidth() - self._dp(32)
+        if available > self._dp(80):
+            self.connection_summary_label.configure(wraplength=available)
+
+    def _toggle_connection_panel(self):
+        self._set_target_expanded(not self.target_expanded, user=True)
+
+    def _set_target_expanded(self, expanded, *, user=False):
+        if user:
+            self._target_user_toggled = True
+        expanded = bool(expanded)
+        if expanded == self.target_expanded and hasattr(self, 'connection_panel'):
+            self.change_target_button.configure(text=t('connection.done') if expanded else t('connection.change'))
+            return
+        self.target_expanded = expanded
+        if hasattr(self, 'connection_panel'):
+            if expanded:
+                self.connection_panel.grid()
+            else:
+                self.connection_panel.grid_remove()
+            self.change_target_button.configure(text=t('connection.done') if expanded else t('connection.change'))
+            self.update_idletasks()
+            self._update_settings_scroll()
+
+    def _sync_connection_panel_auto(self, has_resolved_target):
+        resolved = bool(has_resolved_target)
+        previous = self._last_target_resolved
+        self._last_target_resolved = resolved
+        running = self._checking_connection or (self.process is not None and self.process.poll() is None)
+        if running:
+            return
+        if self._target_user_toggled:
+            if not self.target_expanded and previous is True and not resolved:
+                self._target_user_toggled = False
+            else:
+                return
+        self._set_target_expanded(not resolved)
+
+    def _update_connection_summary(self):
+        if not hasattr(self, 'connection_summary'):
+            return
+        mode_name = mode_title(self.control_mode.get())
+        if self.control_mode.get() == 'ADB':
+            address = self._device_address()
+            if address:
+                shown = self.device.get().strip().removesuffix(' (default)') or address
+                summary = t('connection.summary_target', mode=mode_name, target=shown)
+            elif self._device_scan_busy and not self._background_scan:
+                summary = t('connection.summary_scanning', mode=mode_name)
+            elif len(self.device_labels) > 1:
+                summary = t('connection.summary_choose', mode=mode_name)
+            else:
+                summary = t('connection.summary_missing', mode=mode_name)
+        else:
+            selected_label = self.mouse_target.get().strip()
+            target = self.mouse_windows.get(selected_label)
+            if target is not None:
+                summary = t('connection.summary_target', mode=mode_name, target=selected_label or target.title)
+            elif self._mouse_scan_busy and not self._background_scan:
+                summary = t('connection.summary_scanning', mode=mode_name)
+            elif len(self.mouse_windows) > 1:
+                summary = t('connection.summary_choose', mode=mode_name)
+            else:
+                summary = t('connection.summary_missing', mode=mode_name)
+        self.connection_summary.set(summary)
+
+    def _update_activity_xscroll(self, first, last):
+        self.activity_xscroll.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            self.activity_xscroll.grid_remove()
+        else:
+            self.activity_xscroll.grid()
 
     def _update_gold_placeholder(self, *_):
         label = getattr(self, 'gold_placeholder', None)
@@ -3223,6 +3516,10 @@ class RefreshGui(tk.Tk):
         if not running:
             self.device_button.configure(state=tk.NORMAL)
             self.start_button.configure(state=tk.NORMAL)
+        if hasattr(self, '_sync_connection_panel_auto'):
+            self._sync_connection_panel_auto(bool(self._device_address()))
+        if hasattr(self, '_update_connection_summary'):
+            self._update_connection_summary()
         if not self.process:
             self._append_log(raw + "\n")
 
@@ -3264,6 +3561,7 @@ class RefreshGui(tk.Tk):
         background = self._background_scan
         self.device_button.configure(state=tk.DISABLED)
         self.device_notice.set(t('connection.checking_devices'))
+        self._update_connection_summary()
         def scan():
             result = check_connection(ADB_EXE, APP_DIR)
             self.log_queue.put((None, 'devices', (token, result, background)))
@@ -3302,9 +3600,12 @@ class RefreshGui(tk.Tk):
         self.start_button.configure(text=t('session.start'), state=tk.NORMAL)
         self._update_test_recognition_state()
         self.mode_suggestion = None
-        self._set_connection_warning('')
+        self._last_target_resolved = None
+        if not self.target_expanded:
+            self._target_user_toggled = False
         self.home_ui_hint_dismissed = False
-        self.home_ui_banner.grid()
+        self._set_connection_warning('')
+        self._update_home_ui_hint()
         self.status.set('Ready')
         self.detail.set(t('mode.start_background_hint')
                         if self.control_mode.get() == 'Background' else
@@ -3312,6 +3613,7 @@ class RefreshGui(tk.Tk):
                         t('session.open_shop'))
         if mouse:
             self._update_mouse_selection()
+        self._update_connection_summary()
         self.refresh_devices()
 
     def _select_mouse_window(self, _event=None):
@@ -3321,6 +3623,7 @@ class RefreshGui(tk.Tk):
             state = t('connection.connected') if address in self.connected_devices else t('connection.connect_on_start')
             self.device_notice.set(t('connection.selected', address=address, state=state))
             self._set_connection_warning('')
+            self._update_connection_summary()
             return
         if self.mouse_windows.get(self.mouse_target.get()) is not None:
             self._set_connection_warning('')
@@ -3339,6 +3642,7 @@ class RefreshGui(tk.Tk):
         else:
             self.device_notice.set(t('connection.open_game_window'))
         self.start_button.configure(state=tk.NORMAL if target is not None else tk.DISABLED)
+        self._update_connection_summary()
 
     def _take_mode_suggestion(self):
         mode = self.mode_suggestion
@@ -3380,11 +3684,12 @@ class RefreshGui(tk.Tk):
                        t('mode.background_client_not_running'))
         if self.mode_suggestion and self.mode_suggestion != previous:
             self.home_ui_hint_dismissed = False
-            self.home_ui_banner.grid()
         self._set_connection_warning(warning)
         self._update_mouse_selection()
         if notice:
             self.device_notice.set(notice)
+        self._sync_connection_panel_auto(bool(selection and choices.get(selection) is not None))
+        self._update_connection_summary()
 
     def _scan_game_windows(self):
         if self._mouse_scan_busy or (self.process and self.process.poll() is None):
@@ -3394,6 +3699,7 @@ class RefreshGui(tk.Tk):
         self.device_button.configure(state=tk.DISABLED)
         if not self._background_scan:
             self.device_notice.set(t('connection.scanning_windows'))
+            self._update_connection_summary()
         background = self.control_mode.get() == 'Background'  # read Tk state on this thread only
         def scan():
             notice_key = None
@@ -3662,6 +3968,7 @@ class RefreshGui(tk.Tk):
             # Calibration overrides only these; the chosen items stay as set.
             settings = replace(settings, budget=100, stop_key="esc", random_offset=True, debug=True)
         self.run_settings = settings
+        self._update_friendship_card()
         background = self.control_mode.get() == 'Background' and mouse_target is not None
         self._dry_run_session = dry_run and background
         self._dry_run_passed = None
@@ -4253,6 +4560,7 @@ class RefreshGui(tk.Tk):
             self._update_mouse_selection()
         if not running:
             self.stop_button.configure(text=t('session.stop'))
+        self._update_friendship_card()
 
     def _drain_log_queue(self):
         output = []
@@ -4401,6 +4709,7 @@ class RefreshGui(tk.Tk):
             self.report_actions.grid()
         else:
             self.report_actions.grid_remove()
+        self._sync_session_messages_visibility()
 
     def _copy_report(self):
         self.clipboard_clear()

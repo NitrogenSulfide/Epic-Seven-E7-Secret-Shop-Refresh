@@ -726,9 +726,11 @@ class GuiTests(unittest.TestCase):
 
     def test_main_header_has_version_github_and_bug_buttons(self):
         self.assertIn(gui.APP_VERSION, self.app.version_button.cget('text'))
+        self.assertIsNotNone(self.app.coffee_button)
         self.assertIsNotNone(self.app.star_button)
-        self.assertIsNotNone(self.app.follow_button)
+        self.assertFalse(hasattr(self.app, 'follow_button'))
         self.assertIsNotNone(self.app.bug_button)
+        self.assertIsNotNone(self.app.about_button)
 
     def test_spending_card_tracks_budget_without_rewriting_session_total(self):
         self.app.budget.set('100')
@@ -1102,13 +1104,10 @@ class GuiTests(unittest.TestCase):
         self.assertIn('Also buy Friendship Points', quickstart)
         self.assertNotIn('unavailable', dialog.readers[titles.index('Release notes')].get('1.0', 'end'))
         self.assertEqual(self.app.star_button.cget('text'), 'Star' if self.app.star_image else '★ Star')
-        self.assertEqual(self.app.follow_button.cget('text'), 'Follow')
+        self.assertFalse(hasattr(self.app, 'follow_button'))
         with patch.object(gui.webbrowser, 'open') as link:
             self.app.star_button.invoke()
             link.assert_called_once_with('https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh')
-        with patch.object(gui.webbrowser, 'open') as link:
-            self.app.follow_button.invoke()
-            link.assert_called_once_with('https://github.com/NitrogenSulfide')
         with patch.object(e7_about.webbrowser, 'open') as link:
             dialog.star_button.invoke()
             link.assert_called_once_with('https://github.com/NitrogenSulfide/Epic-Seven-E7-Secret-Shop-Refresh')
@@ -1770,25 +1769,119 @@ class GuiTests(unittest.TestCase):
         self.app.process = None
 
     @unittest.skipUnless(os.name == 'nt', 'needs a window manager that honours resizes')
-
-    def test_layout_moves_history_and_restores_it_after_resize(self):
+    def test_layout_keeps_stable_tabs_across_resizes(self):
         self.app.deiconify()
         scale = self.app.ui_scale
         self.app.minsize(1, 1)
-        # Tk's default maximum is the screen size; a 1024x768 CI desktop would
-        # otherwise keep the large layout from ever being tried.
         self.app.maxsize(round(4000*scale), round(4000*scale))
-        large, small = (round(1500*scale), round(1100*scale)), (round(1150*scale), round(700*scale))
-        self._resize(*large)
-        self.assertFalse(self.app.compact_history)
-        self._resize(*small)
-        self.assertTrue(self.app.compact_history)
+        expected_tabs = ('Session', 'History', 'Diagnostics')
+        for width, height in ((round(1500*scale), round(1100*scale)), (round(1000*scale), round(620*scale))):
+            self._resize(width, height)
+            self.assertTrue(self.app.compact_history)
+            self.assertEqual(tuple(self.app.notebook.tab(tab, 'text') for tab in self.app.notebook.tabs()), expected_tabs)
         self.app.notebook.select(self.app.history_tab)
         self._settle_layout()
-        self._resize(*large)
-        self.assertFalse(self.app.compact_history)
-        self.assertTrue(self.app.metrics.winfo_ismapped())
         self.assertTrue(self.app.history.winfo_ismapped())
+        self.app.notebook.select(self.app.session_tab)
+        self._settle_layout()
+        self.assertTrue(self.app.metrics.winfo_ismapped())
+        self.assertTrue(self.app.activity.winfo_ismapped())
+
+    def test_connection_summary_collapses_on_resolved_target_and_respects_manual_toggle(self):
+        # Auto-expands when no target is selected, then auto-collapses once resolved.
+        self.app.device.set('')
+        self.app._apply_devices([], 'No emulator.', '')
+        self.assertTrue(self.app.target_expanded)
+        self.assertEqual(self.app.connection_panel.winfo_manager(), 'grid')
+        self.assertIn('No game found', self.app.connection_summary.get())
+
+        self.app._apply_devices(['localhost:6520'], 'Connected.', '')
+        self.assertFalse(self.app.target_expanded)
+        self.assertEqual(self.app.connection_panel.winfo_manager(), '')
+        self.assertEqual(self.app.connection_summary.get(), 'ADB · localhost:6520')
+        self.assertEqual(self.app.change_target_button.cget('text'), 'Change')
+
+        # Manual [Change] expands and pins open across idle rescans until [Done].
+        self.app.change_target_button.invoke()
+        self.assertTrue(self.app.target_expanded)
+        self.assertEqual(self.app.connection_panel.winfo_manager(), 'grid')
+        self.assertEqual(self.app.change_target_button.cget('text'), 'Done')
+        self.app._apply_devices(['localhost:6520'], 'Connected.', '')
+        self.assertTrue(self.app.target_expanded)
+        self.app.change_target_button.invoke()
+        self.assertFalse(self.app.target_expanded)
+        self.assertEqual(self.app.connection_panel.winfo_manager(), '')
+
+        # Typing a custom ADB address updates the summary immediately and stays collapsed on empty rescan.
+        self.app.device.set('127.0.0.1:5555')
+        self.assertEqual(self.app.connection_summary.get(), 'ADB · 127.0.0.1:5555')
+        self.app._apply_devices([], 'Disconnected.', '')
+        self.assertFalse(self.app.target_expanded)
+        self.assertEqual(self.app.connection_summary.get(), 'ADB · 127.0.0.1:5555')
+
+        # If a previously resolved target genuinely becomes unresolved, auto-expand recovers once.
+        self.app._apply_devices(['localhost:6520', 'localhost:6530'], 'Multiple.', '')
+        self.assertTrue(self.app.target_expanded)
+        self.assertEqual(self.app.connection_panel.winfo_manager(), 'grid')
+        self.assertEqual(self.app.connection_summary.get(), 'ADB · Choose target')
+
+    def test_connection_summary_preserves_distinct_labels_for_duplicate_window_titles(self):
+        self.app.control_mode.set('Mouse')
+        self.app._change_control_mode()
+        w1 = GameWindow(111, 1001, 'Epic Seven', (0, 0, 1920, 1080))
+        w2 = GameWindow(222, 1002, 'Epic Seven', (0, 0, 1920, 1080))
+        self.app._apply_mouse_windows([w1, w2], '')
+        labels = list(self.app.mouse_windows)
+        self.assertEqual(len(labels), 2)
+        self.assertNotEqual(labels[0], labels[1])
+        self.app.mouse_target.set(labels[1])
+        self.app._select_mouse_window()
+        self.assertEqual(self.app.connection_summary.get(), f'Mouse · {labels[1]}')
+
+    def test_preferences_remain_interactive_mid_run_while_session_controls_lock(self):
+        self.app._set_controls(True)
+        try:
+            self.assertFalse(self.app.details_button.instate(['disabled']))
+            self.assertTrue(self.app.change_target_button.instate(['disabled']))
+            self.app.details_button.invoke()
+            self.assertTrue(self.app.details_expanded)
+            for live_widget in (
+                self.app.sound_button,
+                self.app.tracker_button,
+                self.app.sound_covenant_check,
+                self.app.sound_mystic_check,
+                self.app.plain_background_check,
+            ):
+                self.assertFalse(live_widget.instate(['disabled']))
+            for locked_widget in (
+                self.app.budget_entry,
+                self.app.gold_cap_entry,
+                self.app.covenant_check,
+                self.app.stop_key_entry,
+                self.app.random_check,
+                self.app.pause_limit_spin,
+            ):
+                self.assertTrue(locked_widget.instate(['disabled']))
+        finally:
+            self.app._set_controls(False)
+            if self.app.details_expanded:
+                self.app.details_button.invoke()
+
+    def test_friendship_metric_card_hides_when_disabled_and_shows_when_enabled_or_nonzero(self):
+        self.app.buy_friendship.set(False)
+        self.app.friendship.set('—')
+        self.app._layout_dashboard()
+        self.assertEqual(self.app.metric_cards[4].winfo_manager(), '')
+        self.app.buy_friendship.set(True)
+        self.app._layout_dashboard()
+        self.assertEqual(self.app.metric_cards[4].winfo_manager(), 'grid')
+        self.app.buy_friendship.set(False)
+        self.app.friendship.set('2')
+        self.app._layout_dashboard()
+        self.assertEqual(self.app.metric_cards[4].winfo_manager(), 'grid')
+        self.app.friendship.set('0')
+        self.app._layout_dashboard()
+        self.assertEqual(self.app.metric_cards[4].winfo_manager(), '')
 
     def test_buffered_debug_enters_calibration_and_stop_recovers(self):
         self.fake.write_text('''import time
@@ -2055,10 +2148,11 @@ time.sleep(30)
         self.app.deiconify()
         self.app.update()
         notebook = self.app.notebook
-        tabs = notebook.tabs()[:2]
+        tabs = notebook.tabs()
+        self.assertEqual(len(tabs), 3)
         def dimensions():
             y = self.app.ui_font.metrics('linespace') // 2 + self.app._dp(8)
-            xs = {0: [], 1: []}
+            xs = {0: [], 1: [], 2: []}
             for x in range(notebook.winfo_width()):
                 try:
                     index = notebook.index(f'@{x},{y}')
@@ -2067,7 +2161,7 @@ time.sleep(30)
                 if index in xs:
                     xs[index].append(x)
             bounds = []
-            for index in (0, 1):
+            for index in (0, 1, 2):
                 self.assertTrue(xs[index])
                 x = xs[index][len(xs[index])//2]
                 ys = []
@@ -2084,9 +2178,14 @@ time.sleep(30)
         before = dimensions()
         notebook.select(tabs[1])
         self.app.update()
+        middle = dimensions()
+        notebook.select(tabs[2])
+        self.app.update()
         after = dimensions()
+        self.assertEqual(before, middle)
         self.assertEqual(before, after)
         self.assertEqual(before[0], before[1])
+        self.assertEqual(before[1], before[2])
 
 
 if __name__ == "__main__":

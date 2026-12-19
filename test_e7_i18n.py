@@ -325,10 +325,10 @@ class LocalizationPolishTests(unittest.TestCase):
                    'Skystone spent', 'Gold spent', 'Covenant bookmark', 'Mystic medal', 'Friendship points',
                    'Friendship bookmark', 'Legacy extra fields')
         for language, labels in (
-            ('en', ('Mode', 'Duration', 'Skystone', 'Gold', 'Covenant buys', 'Mystic buys', 'Friendship buys',
+            ('en', ('Mode', 'Duration', 'Skystone', 'Gold', 'Covenant', 'Mystic', 'Friendship',
                     'Started', 'Control', 'Outcome')),
-            ('pt_BR', ('Modo', 'Duração', 'Skystones', 'Ouro', 'Compras de Bookmarks', 'Compras de Mystics',
-                       'Compras de amizade', 'Início', 'Controle', 'Resultado')),
+            ('pt_BR', ('Modo', 'Duração', 'Skystones', 'Ouro', 'Bookmarks', 'Mystics',
+                       'Amizade', 'Início', 'Controle', 'Resultado')),
         ):
             with self.subTest(language=language), self.window(language) as (app, folder):
                 self.assertEqual(app.history['columns'], ids)
