@@ -274,10 +274,20 @@ class X11StopKey:
 
 def stop_key_monitor(key):
     if os.name=='nt':return WindowsStopKey(key)
-    if os.environ.get('WAYLAND_DISPLAY') or os.environ.get('XDG_SESSION_TYPE','').lower()=='wayland':
-        # Under XWayland, RECORD only sees keys typed into X applications.
-        raise ValueError('The global Stop key needs an X11 session; Wayland is not supported yet. '
-                         'Log in to an X11 session. No refresh input sent.')
-    if not os.environ.get('DISPLAY'):
-        raise ValueError('The global Stop key needs an X11 desktop (DISPLAY is not set). No refresh input sent.')
-    return X11StopKey(key)
+    has_display=bool(os.environ.get('DISPLAY'))
+    is_wayland=bool(os.environ.get('WAYLAND_DISPLAY')) or os.environ.get('XDG_SESSION_TYPE','').lower()=='wayland'
+    if has_display:
+        # On a Wayland session with XWayland this still works for X windows
+        # (including Steam/Proton games), but RECORD only sees keys while an
+        # X/XWayland window has focus. It is still better than refusing to start.
+        try:
+            return X11StopKey(key)
+        except Exception as error:
+            if is_wayland:
+                raise ValueError('The global Stop key could not start on this Wayland/XWayland session '
+                                 f'({error}). Use the Stop button in the app window. No refresh input sent.') from error
+            raise
+    if is_wayland:
+        raise ValueError('The global Stop key needs X11/XWayland (DISPLAY is not set). '
+                         'Log in to an X11 session or start XWayland, or press Stop in the app window. No refresh input sent.')
+    raise ValueError('The global Stop key needs an X11 desktop (DISPLAY is not set). No refresh input sent.')

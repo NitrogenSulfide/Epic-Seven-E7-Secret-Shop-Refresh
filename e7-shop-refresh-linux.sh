@@ -58,10 +58,11 @@ venv_ok() {
 
 session_warning() {
     if [ -z "${DISPLAY:-}" ]; then
-        say "Warning: DISPLAY is not set. Background mode needs an X11 desktop session."
+        say "Warning: DISPLAY is not set. Background mode needs X11/XWayland (a DISPLAY)."
     elif [ -n "${WAYLAND_DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
-        say "Warning: this is a Wayland session. Background mode needs X11: the global Stop key"
-        say "         cannot work here, so sessions will refuse to start. Log in to an X11 session."
+        say "Warning: Wayland session detected. Steam/Proton usually runs the game under XWayland, so"
+        say "         Background mode can work, but the global Stop key may only be detected while an"
+        say "         X/XWayland window has focus. Use the Stop button in the app if the hotkey is missed."
     fi
 }
 

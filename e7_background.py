@@ -101,10 +101,30 @@ def _resolve_prefix(path):
 
 
 def _wine_beside(executable):
-    for name in ('wine', 'wine64'):
-        candidate = executable.with_name(name)
-        if candidate.is_file():
-            return candidate
+    """Find wine next to wineserver/game exe. Handles Steam/Proton setups where
+    /proc exe paths are visible only inside the process root (e.g. /run/host/...)."""
+    candidates = [executable]
+    try:
+        resolved = executable.resolve()
+        if resolved != executable:
+            candidates.append(resolved)
+    except (OSError, RuntimeError):  # RuntimeError: symlink loop (Python < 3.13)
+        pass
+    s = str(executable)
+    if s.startswith('/run/host'):
+        alt = Path(s[len('/run/host'):])
+        if alt not in candidates:
+            candidates.append(alt)
+    seen = set()
+    for base in candidates:
+        for name in ('wine', 'wine64'):
+            candidate = base.with_name(name)
+            key = str(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -206,9 +226,9 @@ def find_proton_session(app_id=STEAM_APP_ID, *, proc=Path('/proc')):
         prefix = env.get('WINEPREFIX', '')
         if marker not in prefix and marker not in env.get('STEAM_COMPAT_DATA_PATH', ''):
             continue
-        wine = exe.with_name('wine')
-        if not wine.exists():
-            raise ValueError(f'The game is running, but its Proton build has no wine program at {wine}.')
+        wine = _wine_beside(exe)
+        if wine is None:
+            raise ValueError(f'The game is running, but its Proton build has no wine program next to {exe}.')
         steam_session = ProtonSession(wine, Path(prefix.rstrip('/')), _keep_wine_env(env), client='Steam')
         try:
             other = _find_game_session(proc, exclude_steam_prefix=_resolve_prefix(steam_session.prefix))
@@ -412,7 +432,11 @@ class XGameWindow:
         except _x_errors() as error:
             raise MouseStopped('The game window closed. Background session stopped.') from error
         if attributes.map_state != X.IsViewable:
-            return 'The game window is minimized or hidden.'
+            # On Wayland compositors (e.g. Hyprland) an XWayland window can become
+            # unmapped when it is on another workspace or fully obscured by layout,
+            # even though it is not minimized. Capture/input needs the window mapped.
+            return ('The game window is not visible to XWayland (minimized, or on another workspace). '
+                    'Keep Epic Seven visible on its workspace (other windows may cover it only when the compositor keeps it mapped).')
         if pointer.child and pointer.child.id == self.frame.id:
             return 'Move your mouse off the game window; background input pauses while the pointer is over it.'
         return None

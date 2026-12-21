@@ -84,9 +84,9 @@ Clicks go straight to the game window and frames are read from the window itself
 
 ## Linux · Steam on Proton, STOVE on Wine
 
-Both **Background** and **Mouse** modes work on Linux under **X11**. Wayland isn't supported yet — log in to an X11 session.
+Both **Background** and **Mouse** modes work on Linux under **X11**. Wayland sessions are **experimental** for Steam/Proton when the game runs under **XWayland** (common on Hyprland/GNOME/KDE Wayland sessions): the GUI can run, but the global Stop key may only be detected while an X/XWayland window has focus. Use the **Stop** button in the app as the reliable fallback.
 
-- **Steam (Proton):** Background and Mouse modes are tested on Linux Mint 22 (Cinnamon, X11) with Proton Experimental. Background mode drives the game from inside its Wine session.
+- **Steam (Proton):** Background mode is tested on X11 (Linux Mint 22, Cinnamon, Proton Experimental). On Wayland, Steam/Proton games usually run as XWayland windows and may work with the same Background/X11 path (requires `DISPLAY`/XWayland and the `e7_wine_input.exe` helper built with MinGW).
 - **STOVE (Proton/Wine):** Background and Mouse modes are tested with GE-Proton run outside Steam on X11 (Lutris, Bottles, and Steam non-Steam-game setups should work too). Flatpak installs of Bottles or Lutris aren't supported for Background mode because the sandbox hides the game's Wine session. If you try another setup, please report how it went.
 
 ```bash
