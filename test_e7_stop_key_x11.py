@@ -31,10 +31,20 @@ class X11KeyNameTests(unittest.TestCase):
 
 
     @unittest.skipIf(os.name == 'nt', 'Linux only')
-    def test_wayland_session_is_refused(self):
+    def test_wayland_session_uses_xwayland_when_display_is_available(self):
+        sentinel = object()
         for env in ({'WAYLAND_DISPLAY': 'wayland-0'}, {'XDG_SESSION_TYPE': 'wayland'}):
-            with self.subTest(env=env), patch.dict(os.environ, {'DISPLAY': ':0', **env}):
-                with self.assertRaisesRegex(ValueError, 'Wayland'):
+            with self.subTest(env=env), patch.dict(os.environ, {'DISPLAY': ':0', **env}), \
+                    patch('e7_stop_key.X11StopKey', return_value=sentinel) as make:
+                self.assertIs(stop_key_monitor('`'), sentinel)
+                make.assert_called_once_with('`')
+
+    @unittest.skipIf(os.name == 'nt', 'Linux only')
+    def test_wayland_session_without_working_xwayland_is_refused_with_clear_message(self):
+        for env in ({'WAYLAND_DISPLAY': 'wayland-0'}, {'XDG_SESSION_TYPE': 'wayland'}):
+            with self.subTest(env=env), patch.dict(os.environ, {'DISPLAY': ':0', **env}), \
+                    patch('e7_stop_key.X11StopKey', side_effect=RuntimeError('no xwayland')):
+                with self.assertRaisesRegex(ValueError, 'Wayland/XWayland'):
                     stop_key_monitor('`')
 
 
